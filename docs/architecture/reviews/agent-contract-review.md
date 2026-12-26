@@ -20,7 +20,7 @@
 | `AgentAdapter` | `packages/contracts/src/agent.ts:42` | `descriptor`, `run(request, options?)`, optional `dispose()` |
 | `AgentContext` | `packages/contracts/src/agent.ts:48` | `agentId`, `logger`, `provider?: ProviderDescriptor` |
 | `AgentFactory` | `packages/contracts/src/agent.ts:54` | `agentId`, `create(config, context)` |
-| `NEXUS_AGENT` code | `packages/contracts/src/errors.ts:8` | reserved code; **no `AgentError` subclass** |
+| `NEXUS_AGENT` code | `packages/contracts/src/errors.ts:10` | reserved code; **no `AgentError` subclass** |
 | Agent events | — | none exist |
 | Agent lifecycle | — | none exist (only `run`/`dispose`) |
 
@@ -50,7 +50,7 @@ There is no `ToolDefinition`, `ToolCall`, `ToolResult`, `ToolPermission`, or `To
 `AgentRunOptions` (`agent.ts:37`) has `signal` and `timeoutMs`, but the contract does not say who enforces the timeout, what error type/code is thrown on cancellation or timeout, whether a partial result may be returned, or how retries work. There is no retry/backoff hook and no checkpoint hand-off to the session manager.
 
 ### G-A8 — No dedicated error type and no events
-`NEXUS_AGENT` is reserved (`errors.ts:8`) but there is no `AgentError` subclass; adapters must construct `new NexusError(msg, { code: NEXUS_AGENT })` directly. There are no `nexus.agent.*` event types or payloads, so runs are not observable on the event bus.
+`NEXUS_AGENT` is reserved (`errors.ts:10`) but there is no `AgentError` subclass; adapters must construct `new NexusError(msg, { code: NEXUS_AGENT })` directly. There are no `nexus.agent.*` event types or payloads, so runs are not observable on the event bus.
 
 ### G-A9 — Provider/session coupling is implicit
 `AgentContext.provider?` exposes a `ProviderDescriptor` but not a provider invoker; connecting an agent to a provider's `invoke` is undefined. `AgentRequest.sessionId` is an untyped string with no contract for how the agent reads/appends session messages. Cross-domain references should stay **primitive identifiers** (ids) rather than imported types wherever possible.
@@ -178,7 +178,7 @@ export interface AgentRuntimeExtensions {
 }
 ```
 
-**Error model (proposal):** add `AgentError extends NexusError` with code `NEXUS_AGENT` and optional `details.category` (`invalid-request | cancelled | timeout | tool-denied | tool-failed | provider-failed | max-steps | internal`) plus `retryable`. This is an additive subclass over the already-reserved code (`errors.ts:8`), consistent with ADR-005.
+**Error model (proposal):** add `AgentError extends NexusError` with code `NEXUS_AGENT` and optional `details.category` (`invalid-request | cancelled | timeout | tool-denied | tool-failed | provider-failed | max-steps | internal`) plus `retryable`. This is an additive subclass over the already-reserved code (`errors.ts:10`), consistent with ADR-005.
 
 **Timeout/cancellation semantics (proposal):** the *runtime* (not the adapter) enforces `timeoutMs` and observes `signal`. On abort/timeout the run transitions to `cancelled`/`failed`, `result()` rejects with `AgentError` (`category: "cancelled"` or `"timeout"`, `retryable` per category), and any partial output is carried in `AgentResponse.metadata` rather than silently dropped. `finishReason: "cancelled"` (already in `agent.ts:18`) is the successful-termination counterpart.
 
@@ -188,7 +188,7 @@ export interface AgentRuntimeExtensions {
 
 ## 4. Compatibility and evolution notes
 
-- **Bump:** `agent` contract 1.0.0 → **1.1.0** (minor) for the additive types; update `ContractRegistry` (`contract.ts:31`) and `DefaultCompatibilityMatrix` (`contract.ts:116`), plus `contracts.md` and `forward-compatibility.md`.
+- **Bump:** `agent` contract 1.0.0 → **1.1.0** (minor) for the additive types; update `ContractRegistry` (`contract.ts:31`) and `DefaultCompatibilityMatrix` (`contract.ts:109`), plus `contracts.md` and `forward-compatibility.md`.
 - **`AgentContext.provider` change:** currently `ProviderDescriptor` (`agent.ts:50`). Proposed `AgentExecutionContext.provider` is a lightweight `{ providerId, modelId? }` port. To avoid a breaking change, keep the existing `AgentContext.provider?` field and add the new port separately (or as an optional field) until a major bump.
 - **Adding optional members** to `AgentContext`/`AgentAdapter` is safe for implementers. Making any proposed method **required** later is a major change.
 - **Dependency:** agent may type-import `provider` (already does) and `session` only one-way. It must never be imported by provider or session. Cross-domain references (`sessionId`, `providerId`, `modelId`) stay as primitive strings at runtime so persistence layers do not need to import agent types.

@@ -351,3 +351,19 @@ Mismatches: D1 (provider gate wording/semantics), D3 (line references), plus D2 
 1. `node scripts/format.mjs --write` -> `format: rewrote 0 file(s)` (exit 0); `node scripts/format.mjs --check` -> `format:check passed (105 files)` (exit 0, re-run after this report was finalized).
 2. `npm run verify` -> `VERIFY_EXIT=0`: format:check passed (105 files), lint passed (34 source files), build OK, typecheck OK, `test: running 20 file(s)`, `tests 146 / suites 31 / pass 146 / fail 0 / cancelled 0 / skipped 0 / todo 0` (duration_ms 1218.2136).
 3. Committed all A4 files on branch `agent/a4-qa` with message `test(qa): Wave 01.1 security regression, contract tests and acceptance report`. Not pushed; primary `main` untouched (no writes in `G:\Projects\OpenCode\Project Nexus`).
+
+## Addendum — Conductor integration fixes (post-A4)
+
+After A4's commit was merged into `main` (`21aff1d`), the conductor fixed the reported documentation
+and tooling defects so the documents match the code and the gate covers root tests:
+
+| Defect | Resolution | Files |
+| --- | --- | --- |
+| D1 (Medium) | Corrected the provider contract-version gate wording: the Wave 01 gate compares the adapter's `contractVersion` with the global `CONTRACT_VERSION` (`provider-registry.ts:159`) and rejects `1.1.0` adapters as `consumer-ahead` (`provider-registry.ts:159`, `contract.ts:48`); Wave 02 must gate against `ContractRegistry.provider`. | `docs/architecture/reviews/provider-contract-review.md`, `docs/architecture/reviews/README.md` |
+| D2 (Low) | Restored the `listFiles` bullet: walks the canonical files root, returns paths relative to it, skips external links, dangling links and link cycles. | `docs/architecture/workspace-security.md` |
+| D3 (Low) | Fixed drifted line references: `errors.ts:10-11` (NEXUS_AGENT/NEXUS_SESSION), `provider-registry.ts:159` (gate), `:135` (create), `:21` (PROVIDER_ID_PATTERN), `events.ts:82-83`, `contract.ts:31` (provider registry entry), `contract.ts:109` (compatibility matrix). | `docs/architecture/reviews/*.md` |
+| D4 (Medium) | Added `tests/**/*.ts` to `tsconfig.tests.json` `include`, so `npm run typecheck` (and `npm run verify`) now typechecks the root acceptance/security/contract suites as well. | `tsconfig.tests.json` |
+
+Result after the fixes: `npm run format` -> 0 rewrites; `npm run verify` -> `VERIFY_EXIT=0` with
+format:check, lint, build, typecheck (packages + root tests) and the full suite (146 tests / 31 suites,
+0 failed, 0 skipped) green on `main`.

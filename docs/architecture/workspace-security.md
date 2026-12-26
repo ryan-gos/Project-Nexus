@@ -129,7 +129,7 @@ Operation-specific behaviour:
   the literal leaf name**. A symlink used as the final component is therefore removed itself
   (`unlink` never follows the last component), while links in parent directory components
   are resolved first. External links are rejected.
-- `listFiles`NaN`files/`.
+- `listFiles` walks the canonical files root and returns paths relative to it; entries that resolve outside the real files root (external links), dangling links and link cycles are skipped, so outside paths never leak.
 
 ## 5. Non-existent targets
 

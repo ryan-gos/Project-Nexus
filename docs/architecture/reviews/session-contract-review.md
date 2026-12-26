@@ -17,7 +17,7 @@
 | `CreateSessionInput` | `packages/contracts/src/session.ts:24` | `id?`, `title?`, `agentId?`, `providerId?`, `metadata?` |
 | `AppendMessageInput` | `packages/contracts/src/session.ts:32` | `role`, `content`, `metadata?` |
 | `SessionStore` | `packages/contracts/src/session.ts:42` | `create`, `get`, `list`, `appendMessage`, `messages`, `delete` |
-| `NEXUS_SESSION` code | `packages/contracts/src/errors.ts:9` | reserved code; **no `SessionError` subclass** |
+| `NEXUS_SESSION` code | `packages/contracts/src/errors.ts:11` | reserved code; **no `SessionError` subclass** |
 | Session events | — | none exist |
 | Persistence primitive | `packages/infrastructure/src/database.ts:19` | `Database` interface available to future stores |
 | Session imports | — | `session.ts` imports nothing (zero coupling) |
@@ -51,7 +51,7 @@ Message order is implicit via `createdAt` (`session.ts:19`) which is not monoton
 `content: string` (`session.ts:19`) cannot carry structured tool calls/results, and the `tool` role (`session.ts:1`) has no `toolCallId` or `name` field to associate a tool result with its call.
 
 ### G-S9 — No dedicated error type and no contract-version gate
-`NEXUS_SESSION` is reserved (`errors.ts:9`) but there is no `SessionError`. `SessionStore` has no factory/adapter boundary and no `contractVersion`, so there is no compatibility gate at store creation (unlike providers via `ProviderDescriptor.contractVersion` and `ProviderRegistry.create`).
+`NEXUS_SESSION` is reserved (`errors.ts:11`) but there is no `SessionError`. `SessionStore` has no factory/adapter boundary and no `contractVersion`, so there is no compatibility gate at store creation (unlike providers via `ProviderDescriptor.contractVersion` and `ProviderRegistry.create`).
 
 ## 3. Proposed contract shapes (Wave 02 — additive, `session@1.1.0`)
 
@@ -168,7 +168,7 @@ export interface SessionStoreExtensions {
 }
 ```
 
-**Error model (proposal):** add `SessionError extends NexusError` with code `NEXUS_SESSION` and optional `details.category` (`not-found | conflict | revision-mismatch | corrupt-state | checkpoint-failed | store-unavailable | internal`) plus `retryable`. Additive over the reserved code (`errors.ts:9`).
+**Error model (proposal):** add `SessionError extends NexusError` with code `NEXUS_SESSION` and optional `details.category` (`not-found | conflict | revision-mismatch | corrupt-state | checkpoint-failed | store-unavailable | internal`) plus `retryable`. Additive over the reserved code (`errors.ts:11`).
 
 **New events (proposal, additive):** `nexus.session.created`, `nexus.session.updated`, `nexus.session.message.appended`, `nexus.session.checkpoint.created`, `nexus.session.resumed`, `nexus.session.deleted` under the `nexus.session.` namespace, with `{ sessionId, workspaceId?, agentId?, sequence?, revision?, correlationId?, error? }`.
 
