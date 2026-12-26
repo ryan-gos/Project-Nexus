@@ -27,7 +27,7 @@ Wave 01 infrastructure is zero-dependency and lives in `@nexus/infrastructure` (
 3. `npm run build`.
 4. `npm test` (full suite; see `docs/testing/test-strategy.md`).
 5. `npm run nexus -- doctor` -> `{ "ok": true, ... }`.
-6. Optional smoke: `npm run nexus -- migrate --db ./tmp/nexus.db` -> applies `0001_baseline`.
+6. Optional smoke: `npm run nexus -- migrate --db ./tmp/nexus.db` -> applies `0001_baseline`, `0002_sessions`.
 
 ## 2. Structured logging (`src/logger.ts`)
 
@@ -77,23 +77,37 @@ export interface Database {
 - `up()` applies pending migrations each inside a transaction together with the insert; failure rolls back the migration and does not record it; re-running is idempotent (`skipped` lists already applied ids).
 - `down(steps = 1)` reverts the most recent `steps` applied migrations in reverse order; if any target lacks `down()` it throws `MigrationError` before reverting any.
 - `status()` returns `{ applied, pending }`.
-- Wave 01 baseline: `0001_baseline` creates `nexus_settings(key TEXT PK, value TEXT, updated_at TEXT)`; `infrastructureMigrations` is the exported list used by the CLI.
+- Wave 01 baseline: `0001_baseline` creates `nexus_settings(key TEXT PK, value TEXT, updated_at TEXT)`.
+- Wave 02-C: `0002_sessions` (`migrations/0002-sessions.ts`, exported as `sessionsMigration`) creates `nexus_sessions`, `nexus_session_messages` and `nexus_session_checkpoints` plus their indexes (schema in ADR-018); `down()` drops them in child-before-parent order. The migration object for `0001_baseline` is unchanged.
+- `infrastructureMigrations` is the exported list used by the CLI: `[baselineMigration, sessionsMigration]`.
 
-## 6. Diagnostics (`src/diagnostics.ts`)
+## 6. Session persistence (`src/session-store.ts`)
+
+`SqliteSessionStore(db, { now? })` implements `SessionStore` from `@nexus/contracts` (including the optional `saveCheckpoint`, `listCheckpoints` and `resume` methods) plus `archive(id)`/`restore(id)` on top of a `Database`; see ADR-015 (reference semantics) and ADR-018 (storage design).
+
+- Tables (migration `0002_sessions`): `nexus_sessions` (`seq INTEGER PRIMARY KEY AUTOINCREMENT` for insertion order, `id` unique, `status`, timestamps, JSON `metadata`), `nexus_session_messages` (`PRIMARY KEY (session_id, sequence)`, role/content/correlation fields, JSON `metadata`), `nexus_session_checkpoints` (`PRIMARY KEY (session_id, id)`, `sequence`, JSON `state`/`metadata`).
+- Semantics match `InMemorySessionStore`: UUID ids, `active` start, soft-delete (`get` still returns deleted; `list` excludes them), `active <-> archived`, per-session message sequence starting at 1, non-decreasing checkpoint sequence with unique per-session ids, `resume` by checkpoint id / latest / `fromSequence` returning messages after the cursor and `nextSequence`.
+- Multi-statement writes (`create`, `appendMessage`, `saveCheckpoint`, `delete`, `archive`, `restore`) run in `db.transaction` (`BEGIN IMMEDIATE`), so validation, sequence allocation and insert are atomic per writer.
+- Defensive copies: `metadata` and checkpoint `state` are JSON-serialized on write and parsed on read.
+- Errors are `SessionError` (`NEXUS_SESSION`): domain categories `invalid-session`, `not-found`, `deleted`, `conflict`, `invalid-transition`, `invalid-message`, `invalid-checkpoint`, `invalid-options`; any driver/SQL/closed-database failure is wrapped with `details.category: "persistence-failed"`, `details.operation` and the original `DatabaseError` as `cause`.
+- Session isolation is enforced by `session_id` filters in every query; message sequences and checkpoint ids are per session.
+- The store is not yet registered as a `NexusModule`; pass it a `Database` directly.
+
+## 7. Diagnostics (`src/diagnostics.ts`)
 
 - `DiagnosticCollector({ limit = 500, logger? })` implements `DiagnosticSink`.
 - `record(entry)` adds `id` (`diag_<uuid>`) + ISO `timestamp`, keeps a bounded ring buffer, and emits a debug log line.
 - `capture(error, { moduleId?, code?, severity?, context? })` normalizes any thrown value with `toNexusError`, records `error.toJSON()` and returns the stored `DiagnosticRecord`.
 - Query: `list()`, `recent(limit)`, `count(severity?)`, `clear()`. Severity: `debug | info | warning | error | critical`.
 
-## 7. Metrics (`src/metrics.ts`)
+## 8. Metrics (`src/metrics.ts`)
 
 - `MetricsRegistry` implements `MetricsRecorder`: `increment(name, value = 1, labels?)`, `gauge`, `observe` (histogram: count/sum/min/max/average), `time(name, fn, labels?)`, `timeAsync`, `snapshot()`, `reset()`.
 - Series are keyed by name + sorted labels; non-finite values throw `ValidationError`.
 - Kernel records `nexus.kernel.{init,start,stop}.duration` and `nexus.module.{init,start}.duration` (label `module`).
 - In-process only in Wave 01; swap the recorder for an exporter in later waves.
 
-## 8. Diagnostics and reliability hooks for later waves
+## 9. Diagnostics and reliability hooks for later waves
 
 - Correlation: `NexusEvent.correlationId` / `causationId`; log bindings carry `runId`/`requestId`/`moduleId`.
 - Health: `kernel.health()` returns state + per-module state; provider adapters may implement `healthCheck()`.
