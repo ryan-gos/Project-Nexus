@@ -85,3 +85,12 @@ Proposed Wave 05:
 ## Addendum — Conductor integration (post-G4)
 
 G4's commit `70a52e4` was merged with `--no-ff`. The conductor corrected ADR-030's decode-reason list, wrote this report, cleaned the `g4-qa` worktree/branch, pushed `main` and re-ran the full gate.
+
+## Addendum — Windows CI format:check (run 51976999001)
+
+**Status:** Root cause confirmed; not a Wave 04 code defect.
+**Run:** 51976999001 attempt 2, headSha `f7d4c5c`. Ubuntu verify success. Windows verify fail at `npm run format:check`.
+
+**Cause:** `actions/checkout@v4` on `windows-latest` uses `core.autocrlf=true`. This repo had no `.gitattributes`. Worktree files become CRLF. `scripts/format.mjs` `normalize()` always rewrites `\r\n` → `\n`, so every checked file fails. Local Windows pass because `core.autocrlf` is false/unset and the worktree is already LF. File count is 231 (same set as local), not ~2000 extra files.
+
+**Fix:** `.gitattributes` with `* text=auto eol=lf` so checkout is LF on all runners.
