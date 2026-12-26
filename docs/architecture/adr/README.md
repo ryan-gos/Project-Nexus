@@ -16,6 +16,9 @@ ADRs record accepted architecture decisions for Project Nexus. The Wave 01 basel
 | ADR-006 | Adapter abstractions for providers, agents and sessions | D7 | Accepted |
 | ADR-007 | Explicit kernel and module lifecycle | D5 | Accepted |
 | ADR-008 | Versioned configuration snapshot and precedence | D9 | Accepted |
+| ADR-009 | Provider runtime contract baseline | — (Wave 01.1) | Accepted |
+| ADR-010 | Agent runtime contract baseline | — (Wave 01.1) | Accepted |
+| ADR-011 | Session manager contract baseline | — (Wave 01.1) | Accepted |
 
 Rules:
 
