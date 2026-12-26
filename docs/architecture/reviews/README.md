@@ -74,6 +74,11 @@ changes existing public APIs; every proposal is marked **Proposed (Wave 02)**.
 | Duplicate responsibilities | `CapabilityDescriptor` + `TokenUsage` live in `provider.ts`/`agent.ts` and are shared across domains. | Factor `capability.ts`/`usage` shared primitives in Wave 02; keep re-exports for compatibility. |
 | Interfaces vs implementers | Adding required methods to `SessionStore` (or `ProviderAdapter`/`AgentAdapter`) breaks implementers. | New methods are **optional** or live in separate capability interfaces; required promotion is a major bump. |
 
+> **Wave 02-A note (D1 resolved):** `ProviderRegistry.create` now gates provider adapters against the
+> provider domain contract version (`ContractRegistry.provider = 1.1.0`) through
+> `assertDomainContractCompatible("provider", ...)`; the global `CONTRACT_VERSION` stays `1.0.0`.
+> See [contract-versioning.md](../contract-versioning.md) §2 and [ADR-012](../adr/ADR-012-domain-contract-version-registry.md).
+
 ## Decisions
 
 1. **Review-only scope honored:** no change to `packages/*/src`, no new package/module.

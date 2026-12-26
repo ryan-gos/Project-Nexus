@@ -276,16 +276,16 @@ describe("Wave 01.1 contract invariants", () => {
       events: "1.0.0",
       config: "1.0.0",
       module: "1.0.0",
-      provider: "1.0.0",
-      agent: "1.0.0",
-      session: "1.0.0",
+      provider: "1.1.0",
+      agent: "1.1.0",
+      session: "1.1.0",
       workspace: "1.0.0",
     };
     for (const [name, version] of Object.entries(requiredRegistryEntries)) {
       assert.equal(
         (ContractRegistry as Record<string, string>)[name],
         version,
-        "ContractRegistry." + name + " must keep the Wave 01 baseline version",
+        "ContractRegistry." + name + " must match the approved contract version",
       );
     }
 
@@ -514,38 +514,37 @@ describe("Wave 01.1 contract invariants", () => {
       create: () => adapterWithContract("provider-zero", "0.9.0"),
     });
     kernel.providers.register({
+      providerId: "provider-ahead",
+      create: () => adapterWithContract("provider-ahead", "1.2.0"),
+    });
+    kernel.providers.register({
       providerId: "provider-invalid",
       create: () => adapterWithContract("provider-invalid", "1.0"),
     });
 
     const base = await kernel.providers.create("provider-base");
     assert.equal(base.descriptor.contractVersion, "1.0.0");
-
-    // Wave 01 semantics: the adapter's contractVersion is the required version and the core build
-    // provides CONTRACT_VERSION (1.0.0). Requiring a newer minor fails with "consumer-ahead".
-    await assert.rejects(
-      () => kernel.providers.create("provider-minor"),
-      (error: unknown) => {
-        if (!(error instanceof ContractError)) return false;
-        assert.equal(error.code, ErrorCodes.CONTRACT);
-        assert.equal(error.details?.contract, "provider:provider-minor");
-        assert.equal(error.details?.reason, "consumer-ahead");
-        assert.equal(error.details?.requiredVersion, "1.1.0");
-        assert.equal(error.details?.providedVersion, CONTRACT_VERSION);
-        return true;
-      },
-    );
+    // Wave 02-A (D1 resolution): the provider gate checks the domain contract version
+    // (ContractRegistry.provider = 1.1.0) through assertDomainContractCompatible("provider", ...),
+    // so both the 1.0.0 baseline and the additive 1.1.0 minor are accepted.
+    const minor = await kernel.providers.create("provider-minor");
+    assert.equal(minor.descriptor.contractVersion, "1.1.0");
 
     await assert.rejects(
       () => kernel.providers.create("provider-major"),
       (error: unknown) => {
         if (!(error instanceof ContractError)) return false;
         assert.equal(error.code, ErrorCodes.CONTRACT);
-        assert.equal(error.details?.contract, "provider:provider-major");
+        assert.equal(error.details?.domain, "provider");
         assert.equal(error.details?.reason, "major-mismatch");
         assert.equal(error.details?.compatible, false);
-        assert.equal(error.details?.requiredVersion, "2.0.0");
-        assert.equal(error.details?.providedVersion, CONTRACT_VERSION);
+        assert.equal(error.details?.providedVersion, "2.0.0");
+        assert.equal(error.details?.hostVersion, "1.1.0");
+        assert.equal(error.details?.minSupportedVersion, "1.0.0");
+        assert.match(error.message, /provider/);
+        assert.match(error.message, /2\.0\.0/);
+        assert.match(error.message, /1\.1\.0/);
+        assert.match(error.message, /major-mismatch/);
         return true;
       },
     );
@@ -553,7 +552,17 @@ describe("Wave 01.1 contract invariants", () => {
 
     await assert.rejects(
       () => kernel.providers.create("provider-zero"),
-      (error: unknown) => error instanceof ContractError && error.details?.reason === "major-mismatch",
+      (error: unknown) =>
+        error instanceof ContractError &&
+        error.details?.domain === "provider" &&
+        error.details?.reason === "provider-behind",
+    );
+    await assert.rejects(
+      () => kernel.providers.create("provider-ahead"),
+      (error: unknown) =>
+        error instanceof ContractError &&
+        error.details?.domain === "provider" &&
+        error.details?.reason === "consumer-ahead",
     );
     await assert.rejects(
       () => kernel.providers.create("provider-invalid"),
@@ -562,12 +571,12 @@ describe("Wave 01.1 contract invariants", () => {
 
     assert.equal(
       eventTypes.filter((type) => type === CoreEventTypes.ProviderCreated).length,
-      1,
+      2,
       "ProviderCreated must be emitted only for accepted adapters",
     );
     assert.equal(
       eventTypes.filter((type) => type === CoreEventTypes.ProviderRegistered).length,
-      5,
+      6,
     );
   });
 

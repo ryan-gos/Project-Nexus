@@ -1,6 +1,6 @@
 # Contracts
 
-**Status:** Wave 01 baseline (v0.1)
+**Status:** Wave 01 baseline (v0.1) + Wave 02-A domain contract versions
 **Owner:** Architect
 **Source of truth:** `packages/contracts/src`
 
@@ -12,20 +12,21 @@
 | `events` | 1.0.0 | `events.ts` | Event envelope, patterns, core event types and payloads |
 | `config` | 1.0.0 | `config.ts` | `ReadonlyConfig`, `ConfigSnapshot`, `ConfigSectionDefinition`, validation results |
 | `module` | 1.0.0 | `module.ts` | `ModuleDescriptor`, `ModuleContext`, `NexusModule`, module states |
-| `provider` | 1.0.0 | `provider.ts` | Provider, capability, health and factory/adapter contracts |
-| `agent` | 1.0.0 | `agent.ts` | Agent descriptor, request/response, adapter/factory contracts |
-| `session` | 1.0.0 | `session.ts` | Session descriptor, message, store contract |
+| `provider` | 1.1.0 | `provider.ts` | Provider, capability, health and factory/adapter contracts |
+| `agent` | 1.1.0 | `agent.ts` | Agent descriptor, request/response, adapter/factory contracts |
+| `session` | 1.1.0 | `session.ts` | Session descriptor, message, store contract |
 | `workspace` | 1.0.0 | `contract.ts` + `packages/core/src/workspace.ts` | Workspace manifest (`1.0.0`) and file semantics |
 
-`ContractRegistry` holds the versions shipped by this build. `DefaultCompatibilityMatrix` lists their status (`supported`).
+`ContractRegistry` holds the versions shipped by this build. `DefaultCompatibilityMatrix` lists their status (`supported`). Wave 02-A sets the domain contracts `provider`, `agent` and `session` to `1.1.0` (additive); their `1.0.0` entries remain `supported`, and the global `CONTRACT_VERSION` stays `1.0.0`. See [contract-versioning.md](./contract-versioning.md) and [ADR-012](./adr/ADR-012-domain-contract-version-registry.md).
 
 ## 2. Versioning rules
 
 - Semantic version `MAJOR.MINOR.PATCH` (`isSemVer`, `parseSemVer`, `compareSemVer`).
 - Compatibility rule (`isVersionCompatible` / `evaluateCompatibility`): major versions must match and the provided version must be >= the required version. Reasons: `ok`, `major-mismatch`, `consumer-ahead`, `invalid-version`.
-- `assertContractCompatible(contract, requiredVersion, providedVersion)` throws `ContractError` (`NEXUS_CONTRACT`) with structured details.
+- `assertContractCompatible(contract, requiredVersion, providedVersion)` throws `ContractError` (`NEXUS_CONTRACT`) with structured details (unchanged behavior).
+- Domain compatibility (`evaluateDomainCompatibility` / `assertDomainContractCompatible` in `contract.ts`): a provided version for `provider | agent | session` is compared with the host's `ContractRegistry.<domain>` and the lowest non-removed matrix version for that domain. Reasons: `ok`, `invalid-version`, `provider-behind`, `major-mismatch`, `consumer-ahead`, `unsupported`. `DomainContractRegistry` holds the domain matrix entries (seeded from `ContractRegistry` + `DefaultCompatibilityMatrix`; duplicate `domain@version` registration throws `ContractError`). See [contract-versioning.md](./contract-versioning.md).
 - Adding optional fields, new events, new error codes or new optional capabilities is a **minor** change. Renaming/removing fields, changing payload semantics, tightening validation or removing events is a **major** change.
-- The contract version an adapter was built against is `ProviderDescriptor.contractVersion` for providers and `NexusEvent.contractVersion` for events. Core checks provider contract versions at creation time (`ProviderRegistry.create`) and module contract versions at registration (`NexusKernel.register`) against `CONTRACT_VERSION` (`1.0.0`).
+- The contract version an adapter was built against is `ProviderDescriptor.contractVersion` for providers and `NexusEvent.contractVersion` for events. Core checks provider contract versions at creation time (`ProviderRegistry.create`) against the provider domain version (`ContractRegistry.provider`, `1.1.0`) via `assertDomainContractCompatible("provider", ...)`; module contract versions at registration (`NexusKernel.register`) and event envelopes continue to use the global `CONTRACT_VERSION` (`1.0.0`).
 
 ## 3. Error model
 
@@ -128,6 +129,8 @@ Records live under `files/`. Paths are relative to `files/`; absolute paths, NUL
 | Config | `packages/core/test/config.test.ts`, `packages/infrastructure/test/config-store.test.ts` |
 | Workspace | `packages/core/test/workspace.test.ts` |
 | Provider / capability | `packages/core/test/provider-registry.test.ts` |
+| Domain contract versions / registry | `packages/contracts/test/domain-contracts.test.ts` |
+| Provider domain version gate | `packages/core/test/provider-version-gate.test.ts`, `tests/wave-01.1-contracts.test.ts` |
 | Database / migrations | `packages/infrastructure/test/database-migrations.test.ts` |
 | Logging / diagnostics / metrics | `packages/infrastructure/test/logger.test.ts`, `diagnostics-metrics.test.ts` |
 | CLI surface | `packages/cli/test/cli.test.ts` |
@@ -135,6 +138,6 @@ Records live under `files/`. Paths are relative to `files/`; absolute paths, NUL
 ## 10. Changing a contract
 
 1. Decide the version bump (minor vs major) per section 2.
-2. Update `packages/contracts/src` and `ContractRegistry` / `DefaultCompatibilityMatrix` if the version changed.
+2. Update `packages/contracts/src` and `ContractRegistry` / `DefaultCompatibilityMatrix` (and the `DomainContractRegistry` seed for `provider`/`agent`/`session`) if the version changed; keep domain versions separate from global `CONTRACT_VERSION` ([contract-versioning.md](./contract-versioning.md)).
 3. Update this document (tables above) and `docs/architecture/forward-compatibility.md` when the compatibility matrix changes.
 4. Add or update contract tests; run `npm run verify`.

@@ -1,11 +1,10 @@
 import {
-  CONTRACT_VERSION,
   ConflictError,
   CoreEventTypes,
   NotFoundError,
   ProviderError,
   ValidationError,
-  assertContractCompatible,
+  assertDomainContractCompatible,
   isSemVer,
   isVersionCompatible,
   type CapabilityDescriptor,
@@ -156,7 +155,7 @@ export class ProviderRegistry {
 
     try {
       this.validateAdapter(id, adapter);
-      assertContractCompatible(`provider:${id}`, adapter.descriptor.contractVersion, CONTRACT_VERSION);
+      assertDomainContractCompatible("provider", adapter.descriptor.contractVersion);
     } catch (error) {
       await this.disposeRejectedAdapter(id, adapter);
       throw error;
