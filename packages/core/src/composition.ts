@@ -15,9 +15,9 @@ import { registerSessionComposition, type CompositionOptions } from "./session-c
  * `database`). Without session inputs the composition is unchanged.
  */
 export function createKernelComposition(options: CompositionOptions = {}): NexusKernel {
-  const { sessionStore, database, migrateSessions, sessions, ...kernelOptions } = options;
+  const { sessionStore, database, migrateSessions, sessions, providerEvents, ...kernelOptions } = options;
   const kernel = new NexusKernel({ ...kernelOptions, providerRuntime: kernelOptions.providerRuntime ?? true });
-  registerSessionComposition(kernel, { sessionStore, database, migrateSessions, sessions });
+  registerSessionComposition(kernel, { sessionStore, database, migrateSessions, sessions, providerEvents });
   return kernel;
 }
 
