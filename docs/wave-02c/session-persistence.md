@@ -149,9 +149,10 @@ enumerated the migration list. They were updated (not weakened) to include the n
 
 ## Risks and gaps
 
-- `persistence-failed` is not yet listed in `docs/architecture/contracts.md` §3 (Architect-owned).
+- `persistence-failed` is documented in `docs/architecture/contracts.md` §3 (SessionError row).
 - `resume` reads are not wrapped in a transaction (TOCTOU under concurrent writers); there is no
   optimistic `revision` check and no busy-timeout retry.
 - JSON round-trip clone differs from `structuredClone` for non-JSON values (`undefined` keys are
-  dropped; `Date`/`Map`/`Set` are not preserved).
+  dropped; `Date`/`Map`/`Set` are not preserved; circular references are rejected by the SQLite
+  store while `InMemorySessionStore` accepts them — documented divergence, ADR-018 §Decision 5).
 - No `NexusModule` registration yet; store is a library class over `Database`.

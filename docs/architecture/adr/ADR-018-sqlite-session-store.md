@@ -43,7 +43,7 @@ runtime dependencies.
    `@nexus/infrastructure`) implements `SessionStore` including the optional
    `listCheckpoints`/`saveCheckpoint`/`resume` methods plus `archive(id)`/`restore(id)`.
    It takes a `Database` (never `SqliteDatabase`) and an optional `now` clock, and mirrors
-   `InMemorySessionStore` semantics exactly:
+   `InMemorySessionStore` semantics, except for the JSON-clone differences listed under item 5:
    - `create` generates a UUID when no id is given, rejects an explicit empty/blank id
      (`invalid-session`), starts `active`, and rejects duplicate ids including soft-deleted ones
      (`conflict`).
@@ -76,13 +76,17 @@ runtime dependencies.
    non-`SessionError` failure (including wrapped `DatabaseError` driver failures and nested
    transaction rejections) is wrapped as `SessionError` with `details.category:
    "persistence-failed"`, `details.operation` naming the store method, and the original error as
-   `cause`; raw SQLite errors never escape the store. `persistence-failed` is not yet listed in
-   `docs/architecture/contracts.md` §3 (out of this change's scope; see Follow-ups).
+   `cause`; raw SQLite errors never escape the store. `persistence-failed` is listed in
+   `docs/architecture/contracts.md` §3.
 5. **Deep-clone semantics.** Stored JSON (`metadata`, `state`) is serialized on write and parsed
    on every read, so caller mutation of inputs or returned values cannot affect stored state.
-   Unlike `structuredClone`, JSON round-tripping drops `undefined` object properties and cannot
-   represent `Date`/`Map`/`Set`; non-serializable metadata/state is rejected with the owning
-   category (`invalid-session`, `invalid-message` or `invalid-checkpoint`) and `cause`.
+   Unlike `structuredClone`, JSON round-tripping drops `undefined` object properties, cannot
+   represent `Date`/`Map`/`Set`, and rejects circular references. `InMemorySessionStore` uses
+   `structuredClone` and therefore accepts circular metadata, while `SqliteSessionStore` rejects
+   circular metadata/state with the owning category (`invalid-session`, `invalid-message` or
+   `invalid-checkpoint`) and `cause`. This is a deliberate, documented divergence; Wave 02-C does
+   not change either runtime behaviour (a later parity decision may add explicit validation to the
+   in-memory store or a cycle-tolerant encoder).
 6. **Isolation.** Every query is scoped by `session_id` (or `id` for sessions); message sequences
    and checkpoint ids are per session, and the same checkpoint id may exist independently in two
    sessions.
@@ -110,8 +114,6 @@ runtime dependencies.
 
 ## Follow-ups
 
-- Add `persistence-failed` to the `SessionError` category list in `docs/architecture/contracts.md`
-  §3 (Architect-owned; not edited here).
 - Register `SqliteSessionStore` behind a `NexusModule`/service key when session lifecycle wiring
   lands (requires a service-contract decision).
 - Optional: busy-timeout/retry policy for multi-connection contention and optimistic `revision`

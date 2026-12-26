@@ -11,8 +11,8 @@ Wave 01 infrastructure is zero-dependency and lives in `@nexus/infrastructure` (
 | --- | --- | --- |
 | npm workspaces | root `package.json` | Links `packages/*`; dev dependencies only (`typescript`, `@types/node`) |
 | TypeScript project references | `tsconfig.base.json`, `packages/*/tsconfig.json` | `npm run build` = `tsc -b contracts infrastructure core cli`; emits `dist/` + `.d.ts` |
-| Test typecheck | `tsconfig.tests.json` | `npm run typecheck` checks `packages/*/test/**/*.ts` against built declarations |
-| Test runner | `scripts/test.mjs` | Collects `packages/*/test/**/*.test.ts` and runs `node --test` (native type stripping) |
+| Test typecheck | `tsconfig.tests.json` | `npm run typecheck` checks `packages/*/test/**/*.ts` and `tests/**/*.ts` against built declarations |
+| Test runner | `scripts/test.mjs` | Collects `packages/*/test/**/*.test.ts` and `tests/**/*.test.ts` (root acceptance/contract suites) and runs `node --test` (native type stripping) |
 | Lint | `scripts/lint.mjs` | Boundary, dependency and coding rule checks over `packages/*/src` |
 | Format | `scripts/format.mjs` | `--check` (default) or `--write`; LF, trailing whitespace, blank lines, final newline |
 | Clean | `scripts/clean.mjs` | Removes every `packages/*/dist` |

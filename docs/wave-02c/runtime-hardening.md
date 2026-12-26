@@ -41,9 +41,9 @@ public API signatures, package dependencies or existing behavior. Regression tes
 
 ## Known follow-ups / root-test impact
 
-- `docs/architecture/contracts.md` §6 (agent runtime service paragraph) and §3 (`AgentError` row) are
-  owned by the Architect and were not edited here; suggested text: document run-end adapter
-  disposal, metadata merge rules and `AgentErrorCategories`.
+- `docs/architecture/contracts.md` §3 (`AgentError` row), §6 (agent runtime paragraph) and §9 test
+  map were updated by the conductor to document run-end adapter disposal, metadata merge rules and
+  `AgentErrorCategories`.
 - The Wave 02-B boundary test pins the documented `AgentError` category set literal; the new
   `AgentErrorCategories` export lives in `errors.ts`, which that test does not enumerate, so no
   root-test assertion is weakened or edited.
