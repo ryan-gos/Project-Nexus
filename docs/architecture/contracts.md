@@ -205,6 +205,11 @@ Records live under `files/`. Paths are relative to `files/`; absolute paths, NUL
 | Wave 03 independent: stream framing | `tests/wave-03-stream-framing.test.ts` |
 | Wave 03 independent: observability bridge | `tests/wave-03-observability.test.ts` |
 | Wave 03 docs consistency regression | `tests/wave-03-docs-consistency.test.ts` |
+| Wave 04 SSE transport | `packages/core/test/sse.test.ts` |
+| Wave 04 provider conformance kit | `packages/core/test/provider-conformance.test.ts` |
+| Wave 04 recorded fixture provider | `packages/cli/test/fixture-provider.test.ts` |
+| Wave 04 optimistic session revision | `packages/infrastructure/test/session-revision.test.ts` |
+| Wave 04 additive API / dependency / docs boundary checks | `tests/wave-04-boundaries.test.ts` |
 
 ## 10. Changing a contract
 

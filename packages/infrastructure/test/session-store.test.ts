@@ -80,14 +80,14 @@ describe("0002_sessions migration", () => {
     const database = new SqliteDatabase();
     try {
       const migrator = new Migrator(database, infrastructureMigrations);
-      assert.deepEqual((await migrator.status()).pending, ["0001_baseline", "0002_sessions"]);
+      assert.deepEqual((await migrator.status()).pending, ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
 
       const first = await migrator.up();
-      assert.deepEqual(first.applied.map((record) => record.id), ["0001_baseline", "0002_sessions"]);
+      assert.deepEqual(first.applied.map((record) => record.id), ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
 
       const second = await migrator.up();
       assert.deepEqual(second.applied, []);
-      assert.deepEqual(second.skipped, ["0001_baseline", "0002_sessions"]);
+      assert.deepEqual(second.skipped, ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
 
       const tables = await database.query<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'nexus_session%' ORDER BY name",
@@ -110,7 +110,7 @@ describe("0002_sessions migration", () => {
       const recorded = await database.query<{ id: string }>(
         "SELECT id FROM nexus_schema_migrations ORDER BY id",
       );
-      assert.deepEqual(recorded.map((row) => row.id), ["0001_baseline", "0002_sessions"]);
+      assert.deepEqual(recorded.map((row) => row.id), ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
     } finally {
       await database.close();
     }
@@ -122,9 +122,15 @@ describe("0002_sessions migration", () => {
       const migrator = new Migrator(database, infrastructureMigrations);
       await migrator.up();
 
-      const reverted = await migrator.down();
-      assert.deepEqual(reverted.map((record) => record.id), ["0002_sessions"]);
-      assert.deepEqual((await migrator.status()).pending, ["0002_sessions"]);
+      const reverted = await migrator.down(2);
+      assert.deepEqual(reverted.map((record) => record.id), [
+        "0003_session_revisions",
+        "0002_sessions",
+      ]);
+      assert.deepEqual((await migrator.status()).pending, [
+        "0002_sessions",
+        "0003_session_revisions",
+      ]);
 
       const tables = await database.query<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'nexus_session%'",
@@ -136,7 +142,10 @@ describe("0002_sessions migration", () => {
       assert.deepEqual(settings, [{ name: "nexus_settings" }]);
 
       const reapplied = await migrator.up();
-      assert.deepEqual(reapplied.applied.map((record) => record.id), ["0002_sessions"]);
+      assert.deepEqual(reapplied.applied.map((record) => record.id), [
+        "0002_sessions",
+        "0003_session_revisions",
+      ]);
       const again = await database.query<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'nexus_session%' ORDER BY name",
       );
@@ -146,16 +155,20 @@ describe("0002_sessions migration", () => {
         "nexus_sessions",
       ]);
 
-      const full = await migrator.down(2);
-      assert.deepEqual(full.map((record) => record.id), ["0002_sessions", "0001_baseline"]);
-      assert.deepEqual((await migrator.status()).pending, ["0001_baseline", "0002_sessions"]);
+      const full = await migrator.down(3);
+      assert.deepEqual(full.map((record) => record.id), [
+        "0003_session_revisions",
+        "0002_sessions",
+        "0001_baseline",
+      ]);
+      assert.deepEqual((await migrator.status()).pending, ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
     } finally {
       await database.close();
     }
   });
 
   it("exports 0002_sessions as the tail of infrastructureMigrations with a down()", () => {
-    assert.deepEqual(infrastructureMigrations.map((migration) => migration.id), ["0001_baseline", "0002_sessions"]);
+    assert.deepEqual(infrastructureMigrations.map((migration) => migration.id), ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
     assert.equal(sessionsMigration.id, "0002_sessions");
     assert.equal(sessionsMigration.name, "create session tables");
     assert.equal(typeof sessionsMigration.down, "function");
@@ -685,7 +698,7 @@ describe("SqliteSessionStore — durability and failures", () => {
       try {
         const plan = await new Migrator(secondDb, infrastructureMigrations).up();
         assert.deepEqual(plan.applied, []);
-        assert.deepEqual(plan.skipped, ["0001_baseline", "0002_sessions"]);
+        assert.deepEqual(plan.skipped, ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
 
         const secondStore = new SqliteSessionStore(secondDb, { now: steppingClock() });
         const sessions = await secondStore.list();

@@ -340,15 +340,15 @@ describe("Foundation acceptance: sqlite and migrations", () => {
       const database = new SqliteDatabase({ location: databasePath });
       try {
         const migrator = new Migrator(database, infrastructureMigrations);
-        assert.deepEqual((await migrator.status()).pending, ["0001_baseline", "0002_sessions"]);
+        assert.deepEqual((await migrator.status()).pending, ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
 
         const first = await migrator.up();
-        assert.deepEqual(first.applied.map((record) => record.id), ["0001_baseline", "0002_sessions"]);
+        assert.deepEqual(first.applied.map((record) => record.id), ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
         assert.deepEqual(first.skipped, []);
 
         const second = await migrator.up();
         assert.deepEqual(second.applied, []);
-        assert.deepEqual(second.skipped, ["0001_baseline", "0002_sessions"]);
+        assert.deepEqual(second.skipped, ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
 
         await database.run(
           "INSERT INTO nexus_settings (key, value, updated_at) VALUES (?, ?, ?)",
@@ -360,9 +360,13 @@ describe("Foundation acceptance: sqlite and migrations", () => {
         );
         assert.deepEqual(rows, [{ key: "theme", value: "dark" }]);
 
-        const reverted = await migrator.down(2);
-        assert.deepEqual(reverted.map((record) => record.id), ["0002_sessions", "0001_baseline"]);
-        assert.deepEqual((await migrator.status()).pending, ["0001_baseline", "0002_sessions"]);
+        const reverted = await migrator.down(3);
+        assert.deepEqual(reverted.map((record) => record.id), [
+          "0003_session_revisions",
+          "0002_sessions",
+          "0001_baseline",
+        ]);
+        assert.deepEqual((await migrator.status()).pending, ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
         const tables = await database.query(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'nexus_settings'",
         );

@@ -189,15 +189,19 @@ describe("Migrator", () => {
     try {
       const migrator = new Migrator(database, infrastructureMigrations);
       await migrator.up();
-      const reverted = await migrator.down(2);
-      assert.deepEqual(reverted.map((record) => record.id), ["0002_sessions", "0001_baseline"]);
+      const reverted = await migrator.down(3);
+      assert.deepEqual(reverted.map((record) => record.id), [
+        "0003_session_revisions",
+        "0002_sessions",
+        "0001_baseline",
+      ]);
       const tables = await database.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'nexus_settings'");
       assert.deepEqual(tables, []);
       const sessionTables = await database.query(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'nexus_session%'",
       );
       assert.deepEqual(sessionTables, []);
-      assert.deepEqual((await migrator.status()).pending, ["0001_baseline", "0002_sessions"]);
+      assert.deepEqual((await migrator.status()).pending, ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
     } finally {
       await database.close();
     }

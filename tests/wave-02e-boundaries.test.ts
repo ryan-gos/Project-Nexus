@@ -177,6 +177,30 @@ const WAVE_02E_NEW_EXPORTS: Record<string, readonly string[]> = {
     "runSessionCreateCommand",
     "runSessionDeleteCommand",
   ],
+  // Additive Wave 04 modules.
+  "packages/core/src/sse.ts": [
+    "encodeSseFrame",
+    "decodeSseFrame",
+    "encodeSseFrames",
+    "parseSseFrames",
+    "sseResponseHeaders",
+    "cancelSseStream",
+  ],
+  "packages/core/src/provider-conformance.ts": [
+    "ConformanceCheck",
+    "ConformanceReport",
+    "ProviderConformanceOptions",
+    "ProviderConformanceCheckIds",
+    "checkProviderAdapter",
+  ],
+  "packages/cli/src/providers/fixture-provider.ts": [
+    "fixtureProviderDescriptor",
+    "ProviderFixtureMatch",
+    "ProviderFixtureResponse",
+    "ProviderFixture",
+    "createFixtureProviderFactory",
+  ],
+  "packages/infrastructure/src/migrations/0003-session-revisions.ts": ["sessionRevisionsMigration"],
 };
 
 const WAVE_02E_ROOT_SUITES = [
@@ -246,6 +270,8 @@ describe("Wave 02-E additive-only public API vs Wave 02-D baseline (7d8dacd)", (
       "agent-runner",
       "stream-framing",
       "observability-bridge",
+      "sse",
+      "provider-conformance",
     ]
       .map((name) => 'export * from "./' + name + '.js";')
       .sort();
@@ -254,7 +280,7 @@ describe("Wave 02-E additive-only public API vs Wave 02-D baseline (7d8dacd)", (
     const contractsIndex = reexportLines(await readSource("packages/contracts/src/index.ts"));
     assert.deepEqual(contractsIndex.length, 13, "contracts index re-export count unchanged");
     const infrastructureIndex = reexportLines(await readSource("packages/infrastructure/src/index.ts"));
-    assert.deepEqual(infrastructureIndex.length, 9, "infrastructure index re-export count unchanged");
+    assert.deepEqual(infrastructureIndex.length, 10, "infrastructure index re-export count includes 0003-session-revisions");
     assert.equal(
       contractsIndex.includes('export * from "./agent-runner.js";'),
       false,
@@ -373,7 +399,7 @@ describe("Wave 02-E dependency direction and cycle guards", () => {
       await collectTs(join(repoRoot, "packages", pkg, "src"), files);
     }
     const posixFiles = files.map((file) => toPosix(relative(repoRoot, file))).sort();
-    assert.equal(posixFiles.length, 47, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 modules");
+    assert.equal(posixFiles.length, 51, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 modules");
     const fileSet = new Set(posixFiles);
     const graph = new Map<string, string[]>();
 

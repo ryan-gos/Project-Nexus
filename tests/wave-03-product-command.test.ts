@@ -88,7 +88,7 @@ describe("Wave 03 product command: nexus run", () => {
       const dbPath = join(dir, "run.db");
       const captured = captureIo();
       assert.equal(await runCli(["run", "remember wave three", "--db", dbPath], captured.io), 0);
-      assert.deepEqual(captured.err, ["migrations: applied 2, skipped 0"]);
+      assert.deepEqual(captured.err, ["migrations: applied 3, skipped 0"]);
       assertNoStackTrace(captured.err);
       assert.equal(captured.out.length, 3);
       assert.match(captured.out[0] ?? "", /^run: run_/);
@@ -355,7 +355,7 @@ describe("Wave 03 product command: nexus run", () => {
       assert.equal(await runCli(["session", "create", "--title", "Plain", "--db", dbPath], plain.io), 0);
       assert.equal(plain.out.length, 1);
       assert.ok((plain.out[0] ?? "").length > 0);
-      assert.deepEqual(plain.err, ["migrations: applied 2, skipped 0"]);
+      assert.deepEqual(plain.err, ["migrations: applied 3, skipped 0"]);
 
       const json = captureIo();
       assert.equal(

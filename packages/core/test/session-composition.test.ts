@@ -113,7 +113,7 @@ describe("Wave 02-D D1: SQLite session store module", () => {
     const status = await new Migrator(db, infrastructureMigrations).status();
     assert.deepEqual(
       status.applied.map((record) => record.id),
-      ["0001_baseline", "0002_sessions"],
+      ["0001_baseline", "0002_sessions", "0003_session_revisions"],
     );
     assert.deepEqual(status.pending, []);
     const migrationLog = logs.find((record) => record.message === "session store migrations applied");

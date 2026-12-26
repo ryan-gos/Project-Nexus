@@ -76,7 +76,7 @@ describe("nexus run product command", () => {
       assert.match(captured.out[0] ?? "", /^run: /);
       assert.equal(captured.out[1], "remember this");
       assert.match(captured.out[2] ?? "", /^session: /);
-      assert.match(captured.err.join("\n"), /migrations: applied 2, skipped 0/);
+      assert.match(captured.err.join("\n"), /migrations: applied 3, skipped 0/);
       assertNoStackTrace(captured.err);
 
       const sessionId = (captured.out[2] ?? "").replace(/^session: /, "");
@@ -307,7 +307,7 @@ describe("nexus session create/delete product commands", () => {
       assert.equal(plain.out.length, 1);
       const plainId = plain.out[0] ?? "";
       assert.ok(plainId.length > 0);
-      assert.match(plain.err.join("\n"), /migrations: applied 2, skipped 0/);
+      assert.match(plain.err.join("\n"), /migrations: applied 3, skipped 0/);
 
       const json = captureIo();
       assert.equal(

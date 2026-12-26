@@ -126,6 +126,32 @@ const WAVE_03_NEW_EXPORTS: Record<string, readonly string[]> = {
   ],
 };
 
+const WAVE_04_NEW_EXPORTS: Record<string, readonly string[]> = {
+  "packages/core/src/sse.ts": [
+    "encodeSseFrame",
+    "decodeSseFrame",
+    "encodeSseFrames",
+    "parseSseFrames",
+    "sseResponseHeaders",
+    "cancelSseStream",
+  ],
+  "packages/core/src/provider-conformance.ts": [
+    "ConformanceCheck",
+    "ConformanceReport",
+    "ProviderConformanceOptions",
+    "ProviderConformanceCheckIds",
+    "checkProviderAdapter",
+  ],
+  "packages/cli/src/providers/fixture-provider.ts": [
+    "fixtureProviderDescriptor",
+    "ProviderFixtureMatch",
+    "ProviderFixtureResponse",
+    "ProviderFixture",
+    "createFixtureProviderFactory",
+  ],
+  "packages/infrastructure/src/migrations/0003-session-revisions.ts": ["sessionRevisionsMigration"],
+};
+
 const WAVE_03_ROOT_SUITES = [
   "wave-03-product-command.test.ts",
   "wave-03-stream-framing.test.ts",
@@ -147,8 +173,8 @@ describe("Wave 03 additive API vs Wave 02-E baseline (f8d1708)", () => {
     }
   });
 
-  it("adds exactly the three Wave 03 modules with the expected named exports (47 files total)", async () => {
-    for (const [file, expected] of Object.entries(WAVE_03_NEW_EXPORTS)) {
+  it("adds exactly the Wave 03 and Wave 04 modules with the expected named exports (51 files total)", async () => {
+    for (const [file, expected] of Object.entries({ ...WAVE_03_NEW_EXPORTS, ...WAVE_04_NEW_EXPORTS })) {
       const current = collectExportNames(await readSource(file));
       assert.deepEqual([...current].sort(), [...expected].sort(), file + " exports");
     }
@@ -161,8 +187,9 @@ describe("Wave 03 additive API vs Wave 02-E baseline (f8d1708)", () => {
     const expectedFiles = [
       ...Object.keys(WAVE_02E_BASELINE_EXPORTS),
       ...Object.keys(WAVE_03_NEW_EXPORTS),
+      ...Object.keys(WAVE_04_NEW_EXPORTS),
     ].sort();
-    assert.equal(relativeFiles.length, 47, "44 Wave 02-E baseline files + 3 Wave 03 modules");
+    assert.equal(relativeFiles.length, 51, "44 Wave 02-E baseline files + 3 Wave 03 + 4 Wave 04 modules");
     assert.deepEqual(
       relativeFiles,
       expectedFiles,
@@ -192,18 +219,20 @@ describe("Wave 03 additive API vs Wave 02-E baseline (f8d1708)", () => {
       .map((name) => 'export * from "./' + name + '.js";')
       .sort();
     const coreIndex = reexportLines(await readSource("packages/core/src/index.ts"));
-    assert.equal(coreIndex.length, baselineReexports.length + 2);
-    assert.equal(coreIndex.length, 18);
+    assert.equal(coreIndex.length, baselineReexports.length + 4);
+    assert.equal(coreIndex.length, 20);
     for (const line of baselineReexports) {
       assert.ok(coreIndex.includes(line), "missing baseline core re-export: " + line);
     }
     const additions = coreIndex.filter((line) => !baselineReexports.includes(line)).sort();
     assert.deepEqual(additions, [
       'export * from "./observability-bridge.js";',
+      'export * from "./provider-conformance.js";',
+      'export * from "./sse.js";',
       'export * from "./stream-framing.js";',
     ]);
     assert.equal(reexportLines(await readSource("packages/contracts/src/index.ts")).length, 13);
-    assert.equal(reexportLines(await readSource("packages/infrastructure/src/index.ts")).length, 9);
+    assert.equal(reexportLines(await readSource("packages/infrastructure/src/index.ts")).length, 10);
   });
 
   it("exposes the Wave 03 symbols at runtime from built packages", () => {
@@ -293,7 +322,7 @@ describe("Wave 03 dependency direction and cycle guards", () => {
     }
   });
 
-  it("keeps the full 47-file packages/*/src import graph acyclic and one-way", async () => {
+  it("keeps the full 51-file packages/*/src import graph acyclic and one-way", async () => {
     const allowed: Record<string, readonly string[]> = {
       contracts: [],
       infrastructure: ["@nexus/contracts"],
@@ -305,7 +334,7 @@ describe("Wave 03 dependency direction and cycle guards", () => {
       await collectTs(join(repoRoot, "packages", pkg, "src"), files);
     }
     const posixFiles = files.map((file) => toPosix(relative(repoRoot, file))).sort();
-    assert.equal(posixFiles.length, 47, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 modules");
+    assert.equal(posixFiles.length, 51, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 modules");
     const fileSet = new Set(posixFiles);
     const graph = new Map<string, string[]>();
 

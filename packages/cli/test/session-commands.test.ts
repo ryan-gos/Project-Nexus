@@ -104,7 +104,7 @@ describe("nexus session commands", () => {
       const freshPath = join(dir, "fresh-plain.db");
       const plain = captureIo();
       assert.equal(await runCli(["session", "list", "--db", freshPath], plain.io), 0);
-      assert.match(plain.err.join("\n"), /migrations: applied 2, skipped 0/);
+      assert.match(plain.err.join("\n"), /migrations: applied 3, skipped 0/);
       assert.equal(plain.out.join("\n"), "(no sessions)");
 
       // Second invocation reports skipped migrations and still only lists.
@@ -158,7 +158,7 @@ describe("nexus session commands", () => {
       assert.match(text, /s-alpha\tactive\t2\t\S+\tAlpha/);
       assert.match(text, /s-archived\tarchived\t0\t\S+\t\(untitled\)/);
       assert.doesNotMatch(text, /s-deleted/);
-      assert.match(plain.err.join("\n"), /migrations: applied 0, skipped 2/);
+      assert.match(plain.err.join("\n"), /migrations: applied 0, skipped 3/);
     });
   });
 
@@ -605,7 +605,7 @@ describe("nexus session commands", () => {
       const check = report.checks.find((entry) => entry.name === "session-store");
       assert.ok(check);
       assert.equal(check.ok, true);
-      assert.match(check.detail, /3 tables, 2 migrations/);
+      assert.match(check.detail, /3 tables, 3 migrations/);
       // Existing doctor rows stay intact.
       assert.ok(report.checks.some((entry) => entry.name === "node>=24" && entry.ok === true));
     });

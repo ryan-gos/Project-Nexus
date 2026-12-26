@@ -226,6 +226,8 @@ const CORE_INDEX_REEXPORTS = [
   "agent-runner",
   "stream-framing",
   "observability-bridge",
+  "sse",
+  "provider-conformance",
 ] as const;
 
 // Additive Wave 02-E modules approved on top of the baseline + Wave 02-D set.
@@ -268,6 +270,30 @@ const WAVE_02E_NEW_FILES: Record<string, readonly string[]> = {
     "runSessionCreateCommand",
     "runSessionDeleteCommand",
   ],
+  // Additive Wave 04 modules.
+  "packages/core/src/sse.ts": [
+    "encodeSseFrame",
+    "decodeSseFrame",
+    "encodeSseFrames",
+    "parseSseFrames",
+    "sseResponseHeaders",
+    "cancelSseStream",
+  ],
+  "packages/core/src/provider-conformance.ts": [
+    "ConformanceCheck",
+    "ConformanceReport",
+    "ProviderConformanceOptions",
+    "ProviderConformanceCheckIds",
+    "checkProviderAdapter",
+  ],
+  "packages/cli/src/providers/fixture-provider.ts": [
+    "fixtureProviderDescriptor",
+    "ProviderFixtureMatch",
+    "ProviderFixtureResponse",
+    "ProviderFixture",
+    "createFixtureProviderFactory",
+  ],
+  "packages/infrastructure/src/migrations/0003-session-revisions.ts": ["sessionRevisionsMigration"],
 };
 
 const CONTRACTS_INDEX_REEXPORTS = [
@@ -293,6 +319,7 @@ const INFRASTRUCTURE_INDEX_REEXPORTS = [
   "migrations",
   "migrations/0001-baseline",
   "migrations/0002-sessions",
+  "migrations/0003-session-revisions",
   "session-store",
   "diagnostics",
   "metrics",
@@ -569,7 +596,7 @@ describe("Wave 02-D dependency direction and cycle guards", () => {
     };
     for (const file of graph.keys()) visit(file, []);
     assert.equal(visited.size, graph.size);
-    assert.equal(graph.size, 47, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 modules");
+    assert.equal(graph.size, 51, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 modules");
   });
 });
 

@@ -144,12 +144,12 @@ describe("Wave 02-D D1 QA: createSessionStoreModule on a real kernel", () => {
 
       // init ran infrastructureMigrations and logged applied/skipped ids.
       const status = await new Migrator(db, infrastructureMigrations).status();
-      assert.deepEqual(status.applied.map((record) => record.id), ["0001_baseline", "0002_sessions"]);
+      assert.deepEqual(status.applied.map((record) => record.id), ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
       assert.deepEqual(status.pending, []);
       const migrationLog = logs.find((record) => record.message === "session store migrations applied");
       assert.ok(migrationLog !== undefined, "init must log applied migrations");
       assert.equal(migrationLog.fields?.moduleId, SESSION_STORE_MODULE_ID);
-      assert.deepEqual(migrationLog.fields?.applied, ["0001_baseline", "0002_sessions"]);
+      assert.deepEqual(migrationLog.fields?.applied, ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
       assert.deepEqual(migrationLog.fields?.skipped, []);
 
       await kernel.start();
@@ -466,7 +466,7 @@ describe("Wave 02-D D1 QA: createKernelComposition session wiring", () => {
 
         const firstLog = logs.find((record) => record.message === "session store migrations applied");
         assert.ok(firstLog !== undefined);
-        assert.deepEqual(firstLog.fields?.applied, ["0001_baseline", "0002_sessions"]);
+        assert.deepEqual(firstLog.fields?.applied, ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
         assert.deepEqual(firstLog.fields?.skipped, []);
       } finally {
         await first.close();
@@ -482,7 +482,7 @@ describe("Wave 02-D D1 QA: createKernelComposition session wiring", () => {
         const secondLog = logs.find((record) => record.message === "session store migrations applied");
         assert.ok(secondLog !== undefined);
         assert.deepEqual(secondLog.fields?.applied, [], "already-applied migrations must be skipped");
-        assert.deepEqual(secondLog.fields?.skipped, ["0001_baseline", "0002_sessions"]);
+        assert.deepEqual(secondLog.fields?.skipped, ["0001_baseline", "0002_sessions", "0003_session_revisions"]);
 
         const store = getSessionStore(kernel);
         assert.ok(store instanceof SqliteSessionStore);

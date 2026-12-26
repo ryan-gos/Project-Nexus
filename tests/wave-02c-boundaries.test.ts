@@ -639,7 +639,7 @@ describe("Wave 02-C dependency direction and acyclicity", () => {
     const baselineEdges = extractImports(await readSource("packages/infrastructure/src/migrations/0001-baseline.ts"));
     assert.deepEqual(
       [...new Set(baselineEdges.map((edge) => edge.specifier))].sort(),
-      ["../migrations.js", "./0002-sessions.js"],
+      ["../migrations.js", "./0002-sessions.js", "./0003-session-revisions.js"],
     );
     const indexEdges = extractImports(await readSource("packages/infrastructure/src/index.ts"));
     for (const edge of indexEdges) {

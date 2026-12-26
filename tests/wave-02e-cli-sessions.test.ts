@@ -118,11 +118,11 @@ describe("Wave 02-E CLI sessions: lifecycle commands", () => {
       const plain = captureIo();
       assert.equal(await runCli(["session", "list", "--db", freshPlainDb], plain.io), 0);
       assert.equal(plain.out.join("\n"), "(no sessions)");
-      assert.deepEqual(migrationLines(plain.err), ["migrations: applied 2, skipped 0"]);
+      assert.deepEqual(migrationLines(plain.err), ["migrations: applied 3, skipped 0"]);
 
       const againPlain = captureIo();
       assert.equal(await runCli(["session", "list", "--db", freshPlainDb], againPlain.io), 0);
-      assert.deepEqual(migrationLines(againPlain.err), ["migrations: applied 0, skipped 2"]);
+      assert.deepEqual(migrationLines(againPlain.err), ["migrations: applied 0, skipped 3"]);
 
       const againJson = captureIo();
       assert.equal(
@@ -433,7 +433,7 @@ describe("Wave 02-E CLI sessions: exit codes and error format", () => {
         const fromEnv = captureIo();
         assert.equal(await runCli(["session", "list"], fromEnv.io), 0);
         assert.equal(fromEnv.out.join("\n"), "(no sessions)");
-        assert.deepEqual(migrationLines(fromEnv.err), ["migrations: applied 2, skipped 0"]);
+        assert.deepEqual(migrationLines(fromEnv.err), ["migrations: applied 3, skipped 0"]);
         await stat(envDb);
 
         const explicit = captureIo();
@@ -475,7 +475,7 @@ describe("Wave 02-E CLI sessions: doctor session-store check", () => {
       const check = doctorSessionCheck(report);
       assert.equal(check.ok, true);
       assert.match(check.detail, /3 tables/);
-      assert.match(check.detail, /2 migrations/);
+      assert.match(check.detail, /3 migrations/);
     });
   });
 

@@ -37,6 +37,9 @@ ADRs record accepted architecture decisions for Project Nexus. The Wave 01 basel
 | ADR-027 | Product run command and session create/delete | — (Wave 03) | Accepted |
 | ADR-028 | Stream framing (ordered, cancellable, backpressure-aware) | — (Wave 03) | Accepted |
 | ADR-029 | Observability bridge (events to logs, metrics and diagnostics) | — (Wave 03) | Accepted |
+| ADR-030 | SSE transport encoding for StreamFrame | — (Wave 04) | Accepted |
+| ADR-031 | Provider adapter conformance kit and recorded fixtures | — (Wave 04) | Accepted |
+| ADR-032 | Optimistic session revision (0003_session_revisions) | — (Wave 04) | Accepted |
 
 Rules:
 
