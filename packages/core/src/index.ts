@@ -6,6 +6,7 @@ export * from "./core-config.js";
 export * from "./module-registry.js";
 export * from "./provider-registry.js";
 export * from "./provider-runtime.js";
+export * from "./provider-conformance.js";
 export * from "./workspace.js";
 export * from "./kernel.js";
 export * from "./composition.js";
