@@ -234,12 +234,9 @@ describe("Wave 03 product command: nexus run", () => {
     const ok = await runJson(["run", "timed", "--no-session", "--timeout", "5000", "--json"]);
     assert.equal(ok.payload.output, "timed");
 
-    // The echo agent completes synchronously (microtasks) before any timer can fire, so a zero
-    // budget is accepted and still succeeds; see acceptance report D-W03-1 for the requirement gap.
-    const zero = await runJson(["run", "timed zero", "--no-session", "--timeout", "0", "--json"]);
-    assert.equal(zero.payload.output, "timed zero");
-
-    for (const bad of ["soon", "-1", "1.5", "1e3", ""]) {
+    // A zero budget cannot be honoured against an adapter that settles in microtasks, so the CLI
+    // rejects it as invalid (acceptance report D-W03-1, fixed after F4 verification).
+    for (const bad of ["soon", "-1", "0", "1.5", "1e3", ""]) {
       const captured = captureIo();
       assert.equal(
         await runCli(["run", "hello", "--no-session", "--timeout", bad], captured.io),

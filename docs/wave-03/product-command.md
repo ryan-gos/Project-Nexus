@@ -79,6 +79,10 @@ database in `finally`.
 
 ## Composition wiring (`packages/cli/src/product.ts`)
 
+Exported surface: `ProductCliIo`, `runProductRunCommand`, `runSessionCreateCommand`,
+`runSessionDeleteCommand`. Internal helpers: `openSessionStore`, `createEchoAgentFactory`,
+`createProductRunStack`.
+
 - `ConfigService` supplies `NEXUS_DB` (`db`) and `NEXUS_LOG_LEVEL` (`log_level`,
   default `"info"`); `createLogger` uses a no-op sink so logs never break JSON purity.
 - `SqliteDatabase` + `Migrator(infrastructureMigrations)` + `SqliteSessionStore` are
@@ -105,11 +109,11 @@ npm run verify
 npm run format
 ```
 
-Expected boundary-pin failures until the conductor updates the pins: the exact
-`packages/*/src` file-set assertions in `tests/wave-02d-boundaries.test.ts` and
-`tests/wave-02e-boundaries.test.ts` still expect 44 files (now 45 with
-`packages/cli/src/product.ts`), and `docs/architecture/adr/README.md` needs an
-ADR-027 row (not modified here because it is outside F1 scope).
+Boundary pins were approved during integration: the exact `packages/*/src` file sets in
+`tests/wave-02d-boundaries.test.ts` and `tests/wave-02e-boundaries.test.ts` now expect 47
+files (including `packages/cli/src/product.ts`), the core index re-export list includes
+`stream-framing` and `observability-bridge`, and `docs/architecture/adr/README.md` lists
+ADR-027. `npm run verify` is green.
 
 ## Tests
 

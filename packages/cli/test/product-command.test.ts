@@ -187,6 +187,20 @@ describe("nexus run product command", () => {
     );
     assert.match(badTimeout.err.join("\n"), /^error: NEXUS_VALIDATION /);
 
+    for (const value of ["0", "-5"]) {
+      const zeroTimeout = captureIo();
+      assert.equal(
+        await runCli(["run", "hello", "--no-session", "--timeout", value], zeroTimeout.io),
+        1,
+        "--timeout " + value + " must be rejected",
+      );
+      assert.match(
+        zeroTimeout.err.join("\n"),
+        /^error: NEXUS_VALIDATION --timeout must be a positive integer/,
+      );
+      assert.equal(zeroTimeout.out.length, 0);
+    }
+
     const unknownFlag = captureIo();
     assert.equal(
       await runCli(["run", "hello", "--no-session", "--bogus", "x"], unknownFlag.io),

@@ -45,7 +45,10 @@ validates and requires the `EventBus` subscriber method `on(pattern, handler): U
 `emit`-only object throws `ValidationError` (`NEXUS_VALIDATION`, `details.option = "events"`).
 
 Exported constants: `DEFAULT_OBSERVABILITY_PREFIXES`, `DEFAULT_OBSERVABILITY_REDACT_KEYS`,
-`OBSERVABILITY_PAYLOAD_SUMMARY_MAX_LENGTH` (256).
+`OBSERVABILITY_PAYLOAD_SUMMARY_MAX_LENGTH` (256). Exported types:
+`ObservabilityBridgeOptions`, `KernelObservabilityTarget`, `KernelObservabilityBridgeOptions`;
+exported class/helpers: `ObservabilityBridge`, `createObservabilityBridge`,
+`createKernelObservabilityBridge`.
 
 ## Mapping
 
@@ -101,10 +104,9 @@ npm run verify
 npm run format
 ```
 
-### Known root boundary pins (not edited by F3)
+### Boundary pins (approved during integration)
 
-The Wave 02-D / Wave 02-E root boundary suites pin the exact `packages/*/src` file set (44
-files), the `packages/core/src/index.ts` re-export list and the 44-file dependency graph. The
-new module and its single index re-export intentionally trip those pins; they are owned by the
-root test surface and must be refreshed for Wave 03. Also the ADR index
-(`docs/architecture/adr/README.md`) needs an ADR-029 row added outside F3's write scope.
+The Wave 02-D / Wave 02-E root boundary suites now approve the Wave 03 additions: the
+`packages/*/src` file set expects 47 files, the `packages/core/src/index.ts` re-export list
+includes `stream-framing` and `observability-bridge`, the dependency graph is 47 files and
+acyclic, and `docs/architecture/adr/README.md` lists ADR-027, ADR-028 and ADR-029.

@@ -296,8 +296,10 @@ export async function runProductRunCommand(
     }
     let timeoutMs: number | undefined;
     if (flags.timeout !== undefined) {
-      if (!/^\d+$/.test(flags.timeout)) {
-        throw new ValidationError("--timeout must be a non-negative integer", {
+      // A zero budget cannot be honoured against an adapter that settles in microtasks, so the
+      // CLI requires a strictly positive millisecond value (Wave 03 D-W03-1).
+      if (!/^[1-9]\d*$/.test(flags.timeout)) {
+        throw new ValidationError("--timeout must be a positive integer (milliseconds)", {
           details: { option: "timeout", value: flags.timeout },
         });
       }

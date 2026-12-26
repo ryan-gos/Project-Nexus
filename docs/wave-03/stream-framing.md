@@ -123,11 +123,11 @@ npm run verify
 npm run format
 ```
 
-## Boundary pins
+## Boundary pins (approved during integration)
 
-Adding `packages/core/src/stream-framing.ts` and its re-export trips the exact invariants pinned
-by `tests/wave-02e-boundaries.test.ts`: the `packages/cli|contracts|core|infrastructure/src`
-file set (now 45 vs expected 44), the `packages/core/src/index.ts` re-export list (now
-includes `stream-framing`), and the 44-file graph-size assertion. Root `tests/*` are outside
-this change's ownership and were intentionally left unedited; the integrator must approve and
+Adding `packages/core/src/stream-framing.ts` and its re-export changed exact invariants pinned by
+`tests/wave-02e-boundaries.test.ts`: the `packages/cli|contracts|core|infrastructure/src`
+file set (now 47 with the Wave 03 modules), the `packages/core/src/index.ts` re-export list (now
+includes `stream-framing` and `observability-bridge`), and the graph-size assertion (47). The
+conductor approved those additions; the remaining text below is historical.
 update the pins.
