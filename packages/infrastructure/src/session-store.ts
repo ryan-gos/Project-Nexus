@@ -2,6 +2,7 @@ import {
   SessionError,
   SessionRoles,
   SessionStatuses,
+  ValidationError,
   createId,
   type AppendMessageInput,
   type CreateSessionInput,
@@ -31,6 +32,19 @@ const CHECKPOINT_COLUMNS = "id, session_id, sequence, created_at, state, metadat
 export interface SqliteSessionStoreOptions {
   /** Clock override for deterministic timestamps (defaults to `new Date().toISOString()`). */
   now?: () => string;
+  /**
+   * Optional SQLite busy timeout in milliseconds applied via `PRAGMA busy_timeout` before the
+   * first store operation (default: leave the connection setting untouched, i.e. 0 unless the
+   * database was opened with `SqliteDatabase({ busyTimeoutMs })`).
+   */
+  busyTimeoutMs?: number;
+  /**
+   * Number of additional attempts when an operation fails with a SQLite busy/locked error
+   * (default 0: fail immediately with `persistence-failed`, preserving Wave 02-C behavior).
+   */
+  retries?: number;
+  /** Delay in milliseconds between busy retries (default 10; only used when `retries > 0`). */
+  retryDelayMs?: number;
 }
 
 interface SessionRow {
@@ -205,11 +219,36 @@ function toCheckpoint(row: CheckpointRow): SessionCheckpoint {
 export class SqliteSessionStore implements SessionStore {
   private readonly db: Database;
   private readonly now: () => string;
+  private readonly busyTimeoutMs: number | undefined;
+  private readonly retries: number;
+  private readonly retryDelayMs: number;
+  private busyTimeoutApplied = false;
 
   constructor(db: Database, options: SqliteSessionStoreOptions = {}) {
     this.db = db;
     const clock = options.now;
     this.now = clock ?? (() => new Date().toISOString());
+    const busyTimeoutMs = options.busyTimeoutMs;
+    if (busyTimeoutMs !== undefined && (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs < 0)) {
+      throw new ValidationError('SqliteSessionStore option "busyTimeoutMs" must be a non-negative integer', {
+        details: { option: "busyTimeoutMs", value: busyTimeoutMs },
+      });
+    }
+    this.busyTimeoutMs = busyTimeoutMs;
+    const retries = options.retries;
+    if (retries !== undefined && (!Number.isInteger(retries) || retries < 0)) {
+      throw new ValidationError('SqliteSessionStore option "retries" must be a non-negative integer', {
+        details: { option: "retries", value: retries },
+      });
+    }
+    this.retries = retries ?? 0;
+    const retryDelayMs = options.retryDelayMs;
+    if (retryDelayMs !== undefined && (!Number.isFinite(retryDelayMs) || retryDelayMs < 0)) {
+      throw new ValidationError('SqliteSessionStore option "retryDelayMs" must be a non-negative finite number', {
+        details: { option: "retryDelayMs", value: retryDelayMs },
+      });
+    }
+    this.retryDelayMs = retryDelayMs ?? 10;
   }
 
   async create(input: CreateSessionInput = {}): Promise<SessionDescriptor> {
@@ -509,59 +548,68 @@ export class SqliteSessionStore implements SessionStore {
 
   async resume(sessionId: string, options: ResumeOptions = {}): Promise<ResumeResult> {
     return this.guard("resume", async () => {
-      const session = await this.requireLive(this.db, sessionId);
-      const sid = session.id;
-      let checkpoint: SessionCheckpoint | undefined;
-      if (options.checkpointId !== undefined) {
-        const checkpointId: unknown = options.checkpointId;
-        const rows =
-          typeof checkpointId === "string"
-            ? await this.db.query<CheckpointRow>(
-                `SELECT ${CHECKPOINT_COLUMNS} FROM nexus_session_checkpoints WHERE session_id = ? AND id = ?`,
-                [sid, checkpointId],
-              )
-            : [];
-        const row = rows[0];
-        if (row === undefined) {
-          throw new SessionError(`Checkpoint "${String(checkpointId)}" was not found in session "${sid}"`, {
-            details: { sessionId: sid, checkpointId, category: "not-found" },
-          });
-        }
-        checkpoint = toCheckpoint(row);
-      } else {
-        const rows = await this.db.query<CheckpointRow>(
-          `SELECT ${CHECKPOINT_COLUMNS} FROM nexus_session_checkpoints WHERE session_id = ? ` +
-            "ORDER BY sequence DESC, rowid DESC LIMIT 1",
-          [sid],
-        );
-        const row = rows[0];
-        if (row !== undefined) checkpoint = toCheckpoint(row);
+      const db = this.db;
+      const work = (tx: Database): Promise<ResumeResult> => this.resumeSnapshot(tx, sessionId, options);
+      // Prefer a deferred read transaction so session, checkpoint, messages and next sequence
+      // come from one snapshot; fall back to the write transaction for Database implementations
+      // that do not expose the optional `readTransaction` (ADR-023).
+      return db.readTransaction !== undefined ? db.readTransaction(work) : db.transaction(work);
+    });
+  }
+
+  private async resumeSnapshot(tx: Database, sessionId: string, options: ResumeOptions): Promise<ResumeResult> {
+    const session = await this.requireLive(tx, sessionId);
+    const sid = session.id;
+    let checkpoint: SessionCheckpoint | undefined;
+    if (options.checkpointId !== undefined) {
+      const checkpointId: unknown = options.checkpointId;
+      const rows =
+        typeof checkpointId === "string"
+          ? await tx.query<CheckpointRow>(
+              `SELECT ${CHECKPOINT_COLUMNS} FROM nexus_session_checkpoints WHERE session_id = ? AND id = ?`,
+              [sid, checkpointId],
+            )
+          : [];
+      const row = rows[0];
+      if (row === undefined) {
+        throw new SessionError(`Checkpoint "${String(checkpointId)}" was not found in session "${sid}"`, {
+          details: { sessionId: sid, checkpointId, category: "not-found" },
+        });
       }
-      let fromSequence = checkpoint?.sequence ?? 0;
-      if (options.fromSequence !== undefined) {
-        if (!Number.isInteger(options.fromSequence) || options.fromSequence < 0) {
-          throw new SessionError("Resume fromSequence must be a non-negative integer", {
-            details: { sessionId: sid, category: "invalid-options" },
-          });
-        }
-        fromSequence = options.fromSequence;
-      }
-      const messageRows = await this.db.query<MessageRow>(
-        `SELECT ${MESSAGE_COLUMNS} FROM nexus_session_messages WHERE session_id = ? AND sequence > ? ORDER BY sequence ASC`,
-        [sid, fromSequence],
-      );
-      const nextRows = await this.db.query<{ next: number }>(
-        "SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM nexus_session_messages WHERE session_id = ?",
+      checkpoint = toCheckpoint(row);
+    } else {
+      const rows = await tx.query<CheckpointRow>(
+        `SELECT ${CHECKPOINT_COLUMNS} FROM nexus_session_checkpoints WHERE session_id = ? ` +
+          "ORDER BY sequence DESC, rowid DESC LIMIT 1",
         [sid],
       );
-      const result: ResumeResult = {
-        session: toDescriptor(session),
-        messages: messageRows.map(toMessage),
-        nextSequence: Number(nextRows[0]?.next ?? 1),
-      };
-      if (checkpoint !== undefined) result.checkpoint = checkpoint;
-      return result;
-    });
+      const row = rows[0];
+      if (row !== undefined) checkpoint = toCheckpoint(row);
+    }
+    let fromSequence = checkpoint?.sequence ?? 0;
+    if (options.fromSequence !== undefined) {
+      if (!Number.isInteger(options.fromSequence) || options.fromSequence < 0) {
+        throw new SessionError("Resume fromSequence must be a non-negative integer", {
+          details: { sessionId: sid, category: "invalid-options" },
+        });
+      }
+      fromSequence = options.fromSequence;
+    }
+    const messageRows = await tx.query<MessageRow>(
+      `SELECT ${MESSAGE_COLUMNS} FROM nexus_session_messages WHERE session_id = ? AND sequence > ? ORDER BY sequence ASC`,
+      [sid, fromSequence],
+    );
+    const nextRows = await tx.query<{ next: number }>(
+      "SELECT COALESCE(MAX(sequence), 0) + 1 AS next FROM nexus_session_messages WHERE session_id = ?",
+      [sid],
+    );
+    const result: ResumeResult = {
+      session: toDescriptor(session),
+      messages: messageRows.map(toMessage),
+      nextSequence: Number(nextRows[0]?.next ?? 1),
+    };
+    if (checkpoint !== undefined) result.checkpoint = checkpoint;
+    return result;
   }
 
   private async transition(sessionId: string, to: SessionStatus, operation: string): Promise<SessionDescriptor> {
@@ -601,9 +649,29 @@ export class SqliteSessionStore implements SessionStore {
     return row;
   }
 
+  private async ensureBusyTimeout(): Promise<void> {
+    if (this.busyTimeoutMs === undefined || this.busyTimeoutApplied) return;
+    await this.db.exec(`PRAGMA busy_timeout = ${this.busyTimeoutMs}`);
+    this.busyTimeoutApplied = true;
+  }
+
   private async guard<T>(operation: string, work: () => Promise<T>): Promise<T> {
     try {
-      return await work();
+      await this.ensureBusyTimeout();
+      let retriesUsed = 0;
+      for (;;) {
+        try {
+          return await work();
+        } catch (error) {
+          if (error instanceof SessionError) throw error;
+          if (retriesUsed < this.retries && isSqliteBusyError(error)) {
+            retriesUsed += 1;
+            if (this.retryDelayMs > 0) await delay(this.retryDelayMs);
+            continue;
+          }
+          throw error;
+        }
+      }
     } catch (error) {
       if (error instanceof SessionError) throw error;
       throw new SessionError(`Session store operation "${operation}" failed`, {
@@ -612,4 +680,35 @@ export class SqliteSessionStore implements SessionStore {
       });
     }
   }
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+/**
+ * Walks the error cause chain looking for a SQLite busy/locked condition (SQLITE_BUSY = 5,
+ * SQLITE_LOCKED = 6, or the driver's "database is locked" message). Driver errors from
+ * `node:sqlite` expose `errcode`/`errstr`; wrapped `DatabaseError` instances keep the driver
+ * error as `cause`.
+ */
+function isSqliteBusyError(error: unknown): boolean {
+  const seen = new Set<unknown>();
+  let current: unknown = error;
+  while (typeof current === "object" && current !== null && !seen.has(current)) {
+    seen.add(current);
+    const record = current as Record<string, unknown>;
+    const errcode = record.errcode;
+    if (errcode === 5 || errcode === 6) return true;
+    for (const field of ["code", "errstr", "message"]) {
+      const value = record[field];
+      if (typeof value === "string" && /SQLITE_(?:BUSY|LOCKED)|database (?:table )?is locked/i.test(value)) {
+        return true;
+      }
+    }
+    current = record.cause;
+  }
+  return false;
 }
