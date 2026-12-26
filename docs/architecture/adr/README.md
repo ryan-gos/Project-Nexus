@@ -21,6 +21,8 @@ ADRs record accepted architecture decisions for Project Nexus. The Wave 01 basel
 | ADR-011 | Session manager contract baseline | — (Wave 01.1) | Accepted |
 | ADR-012 | Domain contract version registry and gate | — (Wave 02-A) | Accepted |
 | ADR-013 | Provider runtime contract foundation | — (Wave 02-A) | Accepted |
+| ADR-014 | Agent runtime contract foundation | — (Wave 02-A) | Accepted |
+| ADR-015 | Session runtime contract foundation | — (Wave 02-A) | Accepted |
 
 Rules:
 

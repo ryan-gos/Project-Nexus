@@ -8,3 +8,5 @@ export * from "./provider-registry.js";
 export * from "./provider-runtime.js";
 export * from "./workspace.js";
 export * from "./kernel.js";
+export * from "./agent-runtime.js";
+export * from "./session-runtime.js";

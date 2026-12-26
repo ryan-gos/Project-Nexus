@@ -187,3 +187,27 @@ export class DependencyError extends NexusError {
     this.name = "DependencyError";
   }
 }
+
+/**
+ * Agent domain error over the reserved `NEXUS_AGENT` code.
+ * Classify failures through `details.category` (for example `invalid-transition`,
+ * `cancelled`, `timeout`, `agent-failed`).
+ */
+export class AgentError extends NexusError {
+  constructor(message: string, options: NexusErrorDetailsOptions = {}) {
+    super(message, { ...options, code: ErrorCodes.AGENT });
+    this.name = "AgentError";
+  }
+}
+
+/**
+ * Session domain error over the reserved `NEXUS_SESSION` code.
+ * Classify failures through `details.category` (for example `not-found`,
+ * `deleted`, `conflict`, `invalid-checkpoint`, `invalid-transition`).
+ */
+export class SessionError extends NexusError {
+  constructor(message: string, options: NexusErrorDetailsOptions = {}) {
+    super(message, { ...options, code: ErrorCodes.SESSION });
+    this.name = "SessionError";
+  }
+}
