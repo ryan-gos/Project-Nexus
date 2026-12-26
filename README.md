@@ -59,3 +59,14 @@ Dependency direction is one-way: `contracts <- infrastructure <- core <- cli`. `
 In scope: the four packages above, the runtime module lifecycle, workspace create/read/write, provider/agent/session adapter contracts, database migration framework, structured logging, configuration store, diagnostics, metrics, CI, and documentation.
 
 Out of scope (later waves): concrete provider adapters (OpenAI, Anthropic, local models), agent implementations, session persistence, HTTP/IPC transport, UI, authentication, and observability exporters.
+
+## License and AI-use policy
+
+The source is released under the **MIT License** — see [`LICENSE`](./LICENSE).
+
+An additional condition of use is imposed by the copyright holder: this software must not
+be used by, with, through or as part of **Claude** or any Anthropic model or service, including
+for analysis, generation, refactoring, training or embedding — see
+[`AI-USAGE-POLICY.md`](./AI-USAGE-POLICY.md). Because of that additional condition the release
+as a whole is not an OSI-approved open-source distribution; downstream users who need pure MIT
+terms must request separate written permission.
