@@ -23,6 +23,7 @@ ADRs record accepted architecture decisions for Project Nexus. The Wave 01 basel
 | ADR-013 | Provider runtime contract foundation | — (Wave 02-A) | Accepted |
 | ADR-014 | Agent runtime contract foundation | — (Wave 02-A) | Accepted |
 | ADR-015 | Session runtime contract foundation | — (Wave 02-A) | Accepted |
+| ADR-016 | Provider runtime service (model catalog, adapter lifecycle, dispatch) | — (Wave 02-B) | Accepted |
 
 Rules:
 

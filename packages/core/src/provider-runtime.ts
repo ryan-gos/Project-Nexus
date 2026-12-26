@@ -1,7 +1,14 @@
+import { performance } from "node:perf_hooks";
 import {
   ProviderError,
   ProviderErrorCategories,
   ProviderMessageRoles,
+  type DiagnosticSink,
+  type Logger,
+  type MetricsRecorder,
+  type ModelMetadata,
+  type ModelRef,
+  type NexusModule,
   type ProviderAdapter,
   type ProviderErrorCategory,
   type ProviderInvokeOptions,
@@ -519,4 +526,444 @@ export async function* collectProviderStream(
       }
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// ProviderRuntime — model catalog, adapter lifecycle and dispatch (Wave 02-B)
+// ---------------------------------------------------------------------------
+
+/** Structural view of ProviderRegistry so the runtime imports only @nexus/contracts. */
+export interface ProviderRuntimeRegistry {
+  has(providerId: string): boolean;
+  list(): string[];
+  create(providerId: string, config?: Record<string, unknown>): Promise<ProviderAdapter>;
+}
+
+/** Dependencies for ProviderRuntime; only the registry is required. */
+export interface ProviderRuntimeOptions {
+  registry: ProviderRuntimeRegistry;
+  logger?: Logger;
+  diagnostics?: DiagnosticSink;
+  metrics?: MetricsRecorder;
+}
+
+/** Module descriptor id used by createProviderRuntimeModule(). */
+export const PROVIDER_RUNTIME_MODULE_ID = "nexus.core.provider-runtime";
+
+/** Service key under which the module registers the ProviderRuntime instance. */
+export const PROVIDER_RUNTIME_SERVICE_KEY = "nexus.core.providerRuntime";
+
+const noopLogger: Logger = {
+  level: "fatal",
+  child() {
+    return noopLogger;
+  },
+  trace() {},
+  debug() {},
+  info() {},
+  warn() {},
+  error() {},
+  fatal() {},
+};
+
+const CHAT_COMPLETION_CAPABILITY = "chat.completion";
+
+function copyModel(model: ModelMetadata): ModelMetadata {
+  return { ...model };
+}
+
+/**
+ * Provider runtime service over a ProviderRegistry. Additive to the Wave 02-A
+ * helpers (validateProviderRequest / invokeProvider / collectProviderStream):
+ * it adds a per-provider model catalog, created-adapter lifecycle tracking and
+ * capability-aware dispatch with optional logging, diagnostics and metrics.
+ *
+ * Rules decided in ADR-016:
+ * - invoke()/stream() require an adapter already created via createAdapter();
+ * - a provider that declares capabilities must declare "chat.completion";
+ * - once a provider catalog is non-empty, requests for unlisted models are
+ *   rejected; a provider whose catalog has not been refreshed (or is empty) is
+ *   not restricted.
+ */
+export class ProviderRuntime {
+  private readonly registry: ProviderRuntimeRegistry;
+  private readonly logger: Logger;
+  private readonly diagnostics?: DiagnosticSink;
+  private readonly metrics?: MetricsRecorder;
+  private readonly adapters = new Map<string, ProviderAdapter>();
+  private readonly modelCatalog = new Map<string, ModelMetadata[]>();
+
+  constructor(options: ProviderRuntimeOptions) {
+    if (options === null || typeof options !== "object" || options.registry === undefined) {
+      throw new ProviderError("ProviderRuntime requires a registry", {
+        retryable: false,
+        details: { category: "invalid-request" },
+      });
+    }
+    this.registry = options.registry;
+    this.logger = options.logger ?? noopLogger;
+    this.diagnostics = options.diagnostics;
+    this.metrics = options.metrics;
+  }
+
+  // ----- Model catalog / discovery -----
+
+  /**
+   * Refreshes the cached model catalog from created adapters that implement
+   * listModels(). Invalid entries (non-object, empty/mismatched providerId or
+   * empty modelId) are skipped; entries are deduplicated by providerId+modelId
+   * (first wins). Returns the freshly cached models for the refreshed providers.
+   */
+  async refreshModels(providerId?: string): Promise<ModelMetadata[]> {
+    const targets = providerId === undefined ? [...this.adapters.keys()] : [providerId];
+    const refreshed: ModelMetadata[] = [];
+    for (const id of targets) {
+      const adapter = this.adapters.get(id);
+      if (adapter === undefined) {
+        if (providerId !== undefined) {
+          throw new ProviderError(
+            'Provider "' + id + '" has no created adapter; call createAdapter("' + id + '") before refreshModels()',
+            { retryable: false, details: { category: "invalid-request", providerId: id, method: "listModels" } },
+          );
+        }
+        continue;
+      }
+      if (typeof adapter.listModels !== "function") {
+        this.modelCatalog.set(id, []);
+        continue;
+      }
+      let listed: readonly ModelMetadata[];
+      try {
+        listed = await adapter.listModels();
+      } catch (error) {
+        const failure = new ProviderError('Provider "' + id + '" listModels failed: ' + errorMessage(error), {
+          cause: error,
+          retryable: false,
+          details: { category: "provider-failed", providerId: id, method: "listModels" },
+        });
+        this.captureFailure(id, undefined, "listModels", failure);
+        throw failure;
+      }
+      const valid: ModelMetadata[] = [];
+      const seen = new Set<string>();
+      if (Array.isArray(listed)) {
+        for (const entry of listed as readonly unknown[]) {
+          if (!isRecord(entry)) continue;
+          if (entry.providerId !== id) continue;
+          if (!isNonEmptyString(entry.modelId)) continue;
+          const key = id + "\u0000" + entry.modelId;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          valid.push(copyModel(entry as unknown as ModelMetadata));
+        }
+      }
+      this.modelCatalog.set(id, valid);
+      refreshed.push(...valid.map(copyModel));
+    }
+    return refreshed;
+  }
+
+  /** Returns cached model metadata for one provider or for all providers. */
+  listModels(providerId?: string): ModelMetadata[] {
+    if (providerId !== undefined) {
+      return (this.modelCatalog.get(providerId) ?? []).map(copyModel);
+    }
+    const all: ModelMetadata[] = [];
+    for (const models of this.modelCatalog.values()) {
+      all.push(...models.map(copyModel));
+    }
+    return all;
+  }
+
+  /** Cached models of a single provider (empty array when never refreshed). */
+  modelsForProvider(providerId: string): ModelMetadata[] {
+    return this.listModels(providerId);
+  }
+
+  /** Looks up a model in the cache; returns undefined when unknown. */
+  resolveModel(ref: ModelRef): ModelMetadata | undefined {
+    if (!isRecord(ref)) return undefined;
+    const models = this.modelCatalog.get(ref.providerId);
+    if (models === undefined) return undefined;
+    const found = models.find((model) => model.modelId === ref.modelId);
+    return found === undefined ? undefined : copyModel(found);
+  }
+
+  /** Like resolveModel but throws ProviderError invalid-request when unknown. */
+  requireModel(ref: ModelRef): ModelMetadata {
+    const model = this.resolveModel(ref);
+    if (model === undefined) {
+      const providerId = isRecord(ref) ? String(ref.providerId) : "";
+      const modelId = isRecord(ref) ? String(ref.modelId) : "";
+      throw new ProviderError(
+        'Unknown model "' + providerId + "/" + modelId + '"; refresh models and use a listed model',
+        { retryable: false, details: { category: "invalid-request", providerId, modelId } },
+      );
+    }
+    return model;
+  }
+
+  // ----- Adapter lifecycle -----
+
+  /** Whether an adapter is currently created for the provider. */
+  hasAdapter(providerId: string): boolean {
+    return this.adapters.has(providerId);
+  }
+
+  /**
+   * Creates an adapter through the registry factory (which validates the
+   * descriptor and contract gate) and tracks it. Re-creation creates the new
+   * adapter first and then disposes the previous one; if the previous adapter
+   * cannot be disposed the new adapter is disposed and the error is thrown.
+   */
+  async createAdapter(providerId: string, config: Record<string, unknown> = {}): Promise<ProviderAdapter> {
+    const adapter = await this.registry.create(providerId, config);
+    const previous = this.adapters.get(providerId);
+    if (previous !== undefined) {
+      try {
+        await this.disposeInstance(providerId, previous);
+      } catch (error) {
+        try {
+          await adapter.dispose?.();
+        } catch {
+          // Best-effort cleanup of the replacement adapter; the original error wins.
+        }
+        throw error;
+      }
+      this.modelCatalog.delete(providerId);
+    }
+    this.adapters.set(providerId, adapter);
+    this.logger.info("provider adapter created", { providerId });
+    return adapter;
+  }
+
+  /** Disposes and forgets one adapter; returns false when none was created. */
+  async disposeAdapter(providerId: string): Promise<boolean> {
+    const adapter = this.adapters.get(providerId);
+    if (adapter === undefined) return false;
+    this.adapters.delete(providerId);
+    this.modelCatalog.delete(providerId);
+    await this.disposeInstance(providerId, adapter);
+    return true;
+  }
+
+  /**
+   * Disposes every created adapter, attempting all of them. Failures are
+   * aggregated into a single ProviderError (details.failures) after cleanup.
+   */
+  async disposeAll(): Promise<void> {
+    const entries = [...this.adapters.entries()];
+    this.adapters.clear();
+    this.modelCatalog.clear();
+    const failures: Array<{ providerId: string; error: ProviderError }> = [];
+    for (const [providerId, adapter] of entries) {
+      try {
+        await this.disposeInstance(providerId, adapter);
+      } catch (error) {
+        const failure =
+          error instanceof ProviderError
+            ? error
+            : new ProviderError('Provider "' + providerId + '" adapter dispose failed: ' + errorMessage(error), {
+                cause: error,
+                retryable: false,
+                details: { category: "provider-failed", providerId, method: "dispose" },
+              });
+        failures.push({ providerId, error: failure });
+      }
+    }
+    if (failures.length > 0) {
+      throw new ProviderError(
+        "Failed to dispose " +
+          String(failures.length) +
+          " provider adapter(s): " +
+          failures.map((failure) => failure.providerId).join(", "),
+        {
+          cause: failures[0]?.error,
+          retryable: false,
+          details: {
+            category: "provider-failed",
+            method: "disposeAll",
+            failures: failures.map((failure) => ({
+              providerId: failure.providerId,
+              message: failure.error.message,
+            })),
+          },
+        },
+      );
+    }
+  }
+
+  private async disposeInstance(providerId: string, adapter: ProviderAdapter): Promise<void> {
+    if (typeof adapter.dispose !== "function") return;
+    try {
+      await adapter.dispose();
+    } catch (error) {
+      const failure = new ProviderError('Provider "' + providerId + '" adapter dispose failed: ' + errorMessage(error), {
+        cause: error,
+        retryable: false,
+        details: { category: "provider-failed", providerId, method: "dispose" },
+      });
+      this.captureFailure(providerId, undefined, "dispose", failure);
+      throw failure;
+    }
+  }
+
+  // ----- Invocation -----
+
+  /** Validates and invokes a provider adapter through the runtime dispatch rules. */
+  async invoke(request: ProviderRequest, options: ProviderInvokeOptions = {}): Promise<ProviderResponse> {
+    validateProviderRequest(request);
+    const providerId = request.model.providerId;
+    const modelId = request.model.modelId;
+    const adapter = this.requireAdapter(providerId, "invoke");
+    this.requireCapability(adapter, providerId, "invoke");
+    this.assertModelListed(providerId, modelId);
+
+    const startedAt = performance.now();
+    try {
+      const response = await invokeProvider(adapter, request, options);
+      this.observeDuration("nexus.provider.invoke.duration", startedAt, providerId, modelId, "success");
+      this.logger.info("provider invoke completed", { providerId, modelId });
+      return response;
+    } catch (error) {
+      const failure =
+        error instanceof ProviderError
+          ? error
+          : toProviderFailure(error, { method: "invoke", providerId, modelId });
+      this.observeDuration("nexus.provider.invoke.duration", startedAt, providerId, modelId, "error");
+      this.captureFailure(providerId, modelId, "invoke", failure);
+      throw failure;
+    }
+  }
+
+  /** Streams provider events through the runtime dispatch rules. */
+  async *stream(
+    request: ProviderRequest,
+    options: ProviderInvokeOptions = {},
+  ): AsyncGenerator<ProviderStreamEvent, void, void> {
+    validateProviderRequest(request);
+    const providerId = request.model.providerId;
+    const modelId = request.model.modelId;
+    const adapter = this.requireAdapter(providerId, "stream");
+    this.requireCapability(adapter, providerId, "stream");
+    this.assertModelListed(providerId, modelId);
+
+    const startedAt = performance.now();
+    try {
+      for await (const event of collectProviderStream(adapter, request, options)) {
+        yield event;
+      }
+      this.observeDuration("nexus.provider.stream.duration", startedAt, providerId, modelId, "success");
+      this.logger.info("provider stream completed", { providerId, modelId });
+    } catch (error) {
+      const failure =
+        error instanceof ProviderError
+          ? error
+          : toProviderFailure(error, { method: "stream", providerId, modelId });
+      this.observeDuration("nexus.provider.stream.duration", startedAt, providerId, modelId, "error");
+      this.captureFailure(providerId, modelId, "stream", failure);
+      throw failure;
+    }
+  }
+
+  private requireAdapter(providerId: string, method: "invoke" | "stream"): ProviderAdapter {
+    const adapter = this.adapters.get(providerId);
+    if (adapter === undefined) {
+      throw new ProviderError(
+        'Provider "' + providerId + '" has no created adapter; call createAdapter("' + providerId + '") before ' + method,
+        { retryable: false, details: { category: "invalid-request", providerId, method } },
+      );
+    }
+    return adapter;
+  }
+
+  /**
+   * Capability rule: adapters that declare any capabilities must declare
+   * "chat.completion"; adapters that declare none are treated as unconstrained
+   * (Wave 01 adapters without capabilities stay usable).
+   */
+  private requireCapability(adapter: ProviderAdapter, providerId: string, method: "invoke" | "stream"): void {
+    const capabilities = adapter.descriptor.capabilities;
+    if (!Array.isArray(capabilities) || capabilities.length === 0) return;
+    if (capabilities.some((capability) => capability.id === CHAT_COMPLETION_CAPABILITY)) return;
+    throw new ProviderError('Missing capability "' + CHAT_COMPLETION_CAPABILITY + '"', {
+      retryable: false,
+      details: {
+        category: "invalid-request",
+        capability: CHAT_COMPLETION_CAPABILITY,
+        providerId,
+        method,
+        available: capabilities.map((capability) => capability.id),
+      },
+    });
+  }
+
+  /** Unknown-model rule: enforce the catalog only when it has entries for the provider. */
+  private assertModelListed(providerId: string, modelId: string): void {
+    const models = this.modelCatalog.get(providerId);
+    if (models === undefined || models.length === 0) return;
+    if (models.some((model) => model.modelId === modelId)) return;
+    throw new ProviderError(
+      'Model "' + modelId + '" is not listed by provider "' + providerId + '"; refresh models and use a listed model',
+      { retryable: false, details: { category: "invalid-request", providerId, modelId } },
+    );
+  }
+
+  private observeDuration(
+    name: string,
+    startedAt: number,
+    providerId: string,
+    modelId: string,
+    outcome: "success" | "error",
+  ): void {
+    if (this.metrics === undefined) return;
+    this.metrics.observe(name, performance.now() - startedAt, { providerId, modelId, outcome });
+  }
+
+  private captureFailure(
+    providerId: string,
+    modelId: string | undefined,
+    method: string,
+    error: ProviderError,
+  ): void {
+    this.logger.warn("provider " + method + " failed", {
+      providerId,
+      modelId,
+      category: error.details?.category,
+      error: error.message,
+    });
+    if (this.diagnostics === undefined) return;
+    this.diagnostics.record({
+      severity: "error",
+      code: error.code,
+      message: error.message,
+      moduleId: "nexus.provider-runtime",
+      context: { providerId, modelId, method, category: error.details?.category },
+      error: error.toJSON(),
+    });
+  }
+}
+
+/**
+ * Optional NexusModule wrapper for a ProviderRuntime. On init it registers the
+ * runtime under "nexus.core.providerRuntime" (when that key is free) and on
+ * dispose it calls runtime.disposeAll(). The kernel API is unchanged.
+ */
+export function createProviderRuntimeModule(runtime: ProviderRuntime): NexusModule {
+  return {
+    descriptor: {
+      id: PROVIDER_RUNTIME_MODULE_ID,
+      version: "1.0.0",
+      description: "Provider runtime: model catalog, adapter lifecycle and dispatch",
+      provides: [PROVIDER_RUNTIME_SERVICE_KEY],
+    },
+    init(context) {
+      if (!context.services.has(PROVIDER_RUNTIME_SERVICE_KEY)) {
+        context.services.register(PROVIDER_RUNTIME_SERVICE_KEY, runtime);
+      }
+    },
+    async dispose() {
+      await runtime.disposeAll();
+    },
+  };
 }
