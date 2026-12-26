@@ -1,9 +1,9 @@
 # Contract Test Specification — Provider / Agent / Session
 
-**Status:** Wave 01.1 (Stabilization & Hardening)
+**Status:** Wave 01.1 (Stabilization & Hardening) + Wave 02-A implemented (ADRs 012-015)
 **Owner:** A4 — QA & Regression Engineer
 **Sources of truth:** `packages/contracts/src`, `docs/architecture/contracts.md`, `docs/architecture/reviews/*`, `docs/architecture/adr/ADR-009..011`, `docs/wave-02/recommendations.md`
-**Guard suite:** `tests/wave-01.1-contracts.test.ts` (runtime invariants + static declaration/import guards)
+**Guard suites:** `tests/wave-01.1-contracts.test.ts` (runtime invariants + static declaration/import guards), `tests/wave-02a-contracts.test.ts` (Wave 02-A A1/A2/A3 runtime contracts), `tests/wave-02a-boundaries.test.ts` (additive API, dependency/cycle, error/event, CI/typecheck guards)
 
 This document splits every contract obligation into two layers:
 
@@ -11,8 +11,17 @@ This document splits every contract obligation into two layers:
    Changing one requires an accepted major-bump decision (or the guard test must be updated with the
    change record).
 2. **Wave 02 requirements (Proposed)** — derived from `docs/architecture/reviews/*` and ADR-009..011
-   (and ordered in `docs/wave-02/recommendations.md`). They are NOT implemented in Wave 01.1. Each
+   (and ordered in `docs/wave-02/recommendations.md`). They were NOT implemented in Wave 01.1. Each
    row states the test that must be written red/green alongside the implementing change.
+
+> **Wave 02-A update (ADRs 012-015):** the additive `provider@1.1.0`, `agent@1.1.0`, `session@1.1.0`
+> contracts and minimal runtime skeletons have landed. The "Current (Wave 01)" invariants below that
+> describe pre-Wave-02 behavior remain historical: in particular **P-C6 is superseded by ADR-012**
+> (`ProviderRegistry.create` now gates via `assertDomainContractCompatible("provider", ...)`, so
+> `1.0.0` and `1.1.0` adapters are accepted and `1.2.0` is `consumer-ahead`), and **X-C9 / S-C6** are
+> now backed by additive `AgentError` / `SessionError` subclasses. Independent Wave 02-A verification
+> lives in `tests/wave-02a-contracts.test.ts` (30 tests) and `tests/wave-02a-boundaries.test.ts`
+> (12 tests); see `docs/wave-02a/acceptance-report.md`.
 
 Each domain section ends with a **tests-vs-contract consistency matrix** (contract surface → source →
 existing test → status → Wave 02 test needed).
@@ -45,7 +54,7 @@ Contract modules: `packages/contracts/src/provider.ts`; runtime: `packages/core/
 | P-C3 | Capability arrays are validated when an adapter is created: must be an array, each entry an object with non-empty `id` and SemVer `version`, duplicate ids rejected (`ConflictError`); missing capability array `ProviderError` | `provider-registry.ts:23-56,174-203`, `forward-compatibility.md` §3 | `provider-registry.test.ts` "rejects adapters without a capability array or with invalid capability entries", "validates capability descriptors" |
 | P-C4 | `CapabilitySet.supports(id, minVersion?)`: absent capability false; no minVersion true when present; invalid minVersion false; minVersion satisfied only when same major and declared version >= required. `require()` throws `ProviderError` with `details.capability/minVersion/available` | `provider-registry.ts:58-87`, `forward-compatibility.md` §3 | `provider-registry.test.ts` "detects capabilities and enforces minimum versions" |
 | P-C5 | `ProviderRegistry.create` passes an isolated `ProviderContext` (`providerId`, child logger, `config`, `events`); factory receives the caller config object; `descriptor.id` must equal the registered `providerId`; factory throw is wrapped in `ProviderError` preserving `cause` | `provider-registry.ts:135-171` | `provider-registry.test.ts` "registers factories and creates adapters with an isolated context", "wraps factory failures and validates adapter descriptors" |
-| P-C6 | Contract-version gate: adapter `contractVersion` is the **required** version and the core build provides `CONTRACT_VERSION`. `1.0.0` accepted; `1.1.0` rejected `ContractError` reason `consumer-ahead` while core is `1.0.0`; `2.0.0` and `0.9.0` rejected reason `major-mismatch`; `"1.0"` rejected reason `invalid-version`; rejected adapters are disposed and no `ProviderCreated` event is emitted | `provider-registry.ts:157-165`, `contract.ts:48-100`, `contracts.md` §2 | `tests/wave-01.1-contracts.test.ts` "enforces the provider contract-version gate: current contracts pass, newer requirements and incompatible majors fail"; `provider-registry.test.ts` "disposes adapters that are rejected after creation" |
+| P-C6 | **Superseded in Wave 02-A by ADR-012 (domain gate); historical Wave 01 behavior:** adapter `contractVersion` is the **required** version and the core build provides `CONTRACT_VERSION`. `1.0.0` accepted; `1.1.0` rejected `ContractError` reason `consumer-ahead` while core is `1.0.0`; `2.0.0` and `0.9.0` rejected reason `major-mismatch`; `"1.0"` rejected reason `invalid-version`; rejected adapters are disposed and no `ProviderCreated` event is emitted | `provider-registry.ts:157-165`, `contract.ts:48-100`, `contracts.md` §2 | `tests/wave-01.1-contracts.test.ts` "enforces the provider contract-version gate: current contracts pass, newer requirements and incompatible majors fail"; `provider-registry.test.ts` "disposes adapters that are rejected after creation" |
 | P-C7 | Provider events are `nexus.core.provider.registered` / `nexus.core.provider.created` with payload `{ providerId }`; registered on `register()`, created only after successful `create()` | `events.ts:82-83,105-107`, `provider-registry.ts:114-115,168-169` | `tests/wave-01.1-contracts.test.ts` event test + provider gate test; `provider-registry.test.ts` first test |
 | P-C8 | Provider failures use `ProviderError` (`NEXUS_PROVIDER`) with `retryable`, `details` and `cause`; `toJSON()` serializes them | `errors.ts:149-154`, `errors.test.ts` | `tests/wave-01.1-contracts.test.ts` "keeps error codes unique and subclasses consistent with NexusError" |
 | P-C9 | `ProviderHealthStatuses` is exactly `["healthy", "degraded", "unavailable"]` | `provider.ts:33` | `tests/wave-01.1-contracts.test.ts` "keeps provider, agent and session string-union surfaces stable" |
