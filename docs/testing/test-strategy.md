@@ -1,6 +1,6 @@
 # Test Strategy
 
-**Status:** Wave 01 baseline (v0.1) + Wave 01.1 hardening additions
+**Status:** Wave 01 baseline (v0.1) + Wave 01.1 hardening additions + Wave 02-A (Contract Infrastructure & Runtime Foundation) verification
 **Owner:** QA & Integration Engineer
 
 ## 1. Goals
@@ -20,13 +20,16 @@
 | Contract version gate | Provider contract-version rejection, checksum mismatch detection, manifest/config major gates | `provider-registry.test.ts`, `database-migrations.test.ts`, `config-store.test.ts`, `workspace.test.ts` |
 | Security regression | Workspace path confinement against traversal, absolute paths, symlinks, junctions, dangling links, sibling prefixes, Windows path spellings | `packages/core/test/workspace-security.test.ts`, `tests/wave-01.1-workspace-environment.test.ts` |
 | Contract invariants (root) | Provider/Agent/Session contract surfaces, registry/matrix consistency, error codes, event envelope/patterns, domain import acyclicity | `tests/wave-01.1-contracts.test.ts` (see `docs/testing/contract-test-spec.md`) |
+| Wave 02-A domain/runtime contracts (root) | Domain contract registry/gate (1.0.0+1.1.0 accepted; exact rejection reasons), provider runtime validation/invoke/stream/timeout/abort, agent run state machine/cancel/timeout/failure, session state machine/in-memory store/checkpoints/resume/isolation | `tests/wave-02a-contracts.test.ts` (30 tests) |
+| Wave 02-A boundary guards (root) | Additive-only API vs Wave 01.1 baseline, dependency direction + acyclicity, error/event consistency, CI/typecheck coverage of root suites | `tests/wave-02a-boundaries.test.ts` (12 tests) |
 
 Future layers (later waves): property-based tests for config/path handling, fault injection for shutdown ordering, cross-platform CI matrix (Windows + Linux + macOS), performance budget tests using `MetricsRegistry`.
 
 ## 3. Runner and commands
 
 - Runner: Node's built-in `node:test` with `node:assert/strict`; TypeScript test files execute via Node 24 native type stripping (no test framework dependency).
-- `npm test` runs `scripts/test.mjs`, which finds `packages/*/test/**/*.test.ts` plus `tests/**/*.test.ts` (root Foundation acceptance and Wave 01.1 contract/environment suites) and spawns `node --disable-warning=ExperimentalWarning --test --test-reporter=spec <files>`.
+- `npm test` runs `scripts/test.mjs`, which finds `packages/*/test/**/*.test.ts` plus `tests/**/*.test.ts` (root Foundation acceptance, Wave 01.1 contract/environment and Wave 02-A contract/boundary suites) and spawns `node --disable-warning=ExperimentalWarning --test --test-reporter=spec <files>`.
+- `tsconfig.tests.json` includes `packages/*/test/**/*.ts` and `tests/**/*.ts`, so `npm run typecheck` (part of `verify`) typechecks the root suites too.
 - `npm run build` must run before `npm test` (tests import packages through their built public entrypoints). `npm run verify` enforces this order.
 - CI (`.github/workflows/ci.yml`) runs `npm ci && npm run verify` on Node 24.
 
@@ -43,6 +46,8 @@ packages/cli/test/               cli.test.ts
 tests/                           foundation.test.ts (Wave 01 Foundation acceptance through published roots)
                                  wave-01.1-contracts.test.ts (contract invariants + import/declaration guards)
                                  wave-01.1-workspace-environment.test.ts (Windows path/link compatibility)
+                                 wave-02a-contracts.test.ts (Wave 02-A A1/A2/A3 independent contract + runtime tests)
+                                 wave-02a-boundaries.test.ts (Wave 02-A additive API, dependency/cycle, error/event, CI/typecheck guards)
 ```
 
 Rules: tests import only the package root (`@nexus/<pkg>`); one describe block per unit/behavior group; no test reaches into another package's `src`. Exception: root suites may read `packages/contracts/src/*.ts` as text for static contract guards (declaration/optionality snapshot and import-direction checks), documented in `docs/testing/contract-test-spec.md`.
@@ -56,7 +61,7 @@ Rules: tests import only the package root (`@nexus/<pkg>`); one describe block p
 - Events: handlers are invoked synchronously in registration order for sync handlers; async ordering is awaited by `emit`.
 - No sleeps, no reliance on wall-clock values, no random seeds needed (only IDs/timestamps are checked by shape).
 
-## 6. Coverage map (Wave 01 acceptance)
+## 6. Coverage map (Wave 01 acceptance + Wave 02-A verification)
 
 | Acceptance criterion | Tests |
 | --- | --- |
@@ -74,6 +79,7 @@ Rules: tests import only the package root (`@nexus/<pkg>`); one describe block p
 | Full-stack foundation acceptance (kernel, workspace, events, config, migrations, logger, CLI, boundaries) through published package roots | `tests/foundation.test.ts` |
 | Workspace path confinement (realpath): traversal, absolute paths, external/internal symlinks, nested chains, junctions, dangling links, sibling prefixes, Windows path spellings, linked files root | `packages/core/test/workspace-security.test.ts` (10 tests), `tests/wave-01.1-workspace-environment.test.ts` (5 tests) |
 | Provider / Agent / Session contract invariants: CONTRACT_VERSION + registry/matrix, error codes/subclasses, event envelope/patterns, provider contract-version gate, stable surfaces, additive-only baseline, acyclic imports | `tests/wave-01.1-contracts.test.ts` (7 tests); specification and matrix in `docs/testing/contract-test-spec.md` |
+| Wave 02-A contract foundation (A1/A2/A3): domain contract registry/gate, provider runtime, agent run runtime, session in-memory store/checkpoints/resume, additive-only API snapshot vs Wave 01.1 baseline, full import-graph acyclicity, error/event consistency, root test typecheck/CI coverage | `tests/wave-02a-contracts.test.ts` (30 tests), `tests/wave-02a-boundaries.test.ts` (12 tests), plus package suites `packages/contracts/test/{domain-contracts,runtime-contracts,provider-contracts}.test.ts`, `packages/core/test/{provider-version-gate,provider-runtime,agent-runtime,session-runtime}.test.ts` |
 
 ## 7. Flake and failure policy
 
