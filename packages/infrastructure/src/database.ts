@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { DatabaseError, toNexusError } from "@nexus/contracts";
+import { DatabaseError, ValidationError, toNexusError } from "@nexus/contracts";
 
 export type SqlParameter = string | number | bigint | boolean | null | Uint8Array;
 
@@ -22,12 +22,28 @@ export interface Database {
   query<T extends Record<string, unknown> = Record<string, unknown>>(sql: string, params?: SqlParams): Promise<T[]>;
   run(sql: string, params?: SqlParams): Promise<QueryExecutionResult>;
   transaction<T>(work: (tx: Database) => T | Promise<T>): Promise<T>;
+  /**
+   * Optional consistent read snapshot (additive, Wave 02-D ADR-023). Implementations that
+   * support it run `work` against a read transaction (`BEGIN DEFERRED` for SQLite) so
+   * multi-statement reads observe one snapshot. Callers fall back to `transaction` when absent.
+   */
+  readTransaction?<T>(work: (tx: Database) => T | Promise<T>): Promise<T>;
   close(): Promise<void>;
 }
 
 export interface SqliteDatabaseOptions {
   /** File path or ":memory:" (default). */
   location?: string;
+  /**
+   * SQLite busy timeout in milliseconds applied via `PRAGMA busy_timeout` on open (default 0,
+   * unchanged: fail immediately with SQLITE_BUSY when another connection holds the write lock).
+   */
+  busyTimeoutMs?: number;
+  /**
+   * When set, applies `PRAGMA foreign_keys = ON|OFF` on open. Omitted leaves the driver
+   * default unchanged.
+   */
+  foreignKeys?: boolean;
 }
 
 export class SqliteDatabase implements Database {
@@ -38,6 +54,18 @@ export class SqliteDatabase implements Database {
   private closed = false;
 
   constructor(options: SqliteDatabaseOptions = {}) {
+    const busyTimeoutMs = options.busyTimeoutMs;
+    if (busyTimeoutMs !== undefined && (!Number.isInteger(busyTimeoutMs) || busyTimeoutMs < 0)) {
+      throw new ValidationError('SqliteDatabase option "busyTimeoutMs" must be a non-negative integer', {
+        details: { option: "busyTimeoutMs", value: busyTimeoutMs },
+      });
+    }
+    const foreignKeys = options.foreignKeys;
+    if (foreignKeys !== undefined && typeof foreignKeys !== "boolean") {
+      throw new ValidationError('SqliteDatabase option "foreignKeys" must be a boolean', {
+        details: { option: "foreignKeys", value: foreignKeys },
+      });
+    }
     this.location = options.location ?? ":memory:";
     let handle: DatabaseSync;
     try {
@@ -48,6 +76,21 @@ export class SqliteDatabase implements Database {
     } catch (error) {
       const normalized = toNexusError(error);
       throw new DatabaseError(`Unable to open SQLite database "${this.location}": ${normalized.message}`, {
+        cause: error,
+        details: { operation: "open", location: this.location },
+      });
+    }
+    try {
+      if (busyTimeoutMs !== undefined) handle.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+      if (foreignKeys !== undefined) handle.exec(`PRAGMA foreign_keys = ${foreignKeys ? "ON" : "OFF"}`);
+    } catch (error) {
+      try {
+        handle.close();
+      } catch {
+        // Closing the half-configured handle is best-effort; the configuration error is primary.
+      }
+      const normalized = toNexusError(error);
+      throw new DatabaseError(`Unable to configure SQLite database "${this.location}": ${normalized.message}`, {
         cause: error,
         details: { operation: "open", location: this.location },
       });
@@ -116,6 +159,46 @@ export class SqliteDatabase implements Database {
         this.handle.exec("ROLLBACK");
       } catch {
         // The original error is more useful than a secondary rollback failure.
+      }
+      throw error instanceof Error ? error : new DatabaseError(String(error), { cause: error });
+    } finally {
+      this.inTransaction = false;
+    }
+  }
+
+  /**
+   * Runs `work` inside a deferred transaction (`BEGIN DEFERRED`), giving multi-statement
+   * reads a single consistent snapshot. Shares the nested-transaction guard with
+   * `transaction` (one active transaction per connection instance).
+   */
+  async readTransaction<T>(work: (tx: Database) => T | Promise<T>): Promise<T> {
+    this.ensureOpen();
+    if (this.inTransaction) {
+      throw new DatabaseError("Nested transactions are not supported by SqliteDatabase");
+    }
+    this.inTransaction = true;
+    let began = false;
+    try {
+      try {
+        this.handle.exec("BEGIN DEFERRED");
+        began = true;
+      } catch (error) {
+        throw this.wrap("begin", error);
+      }
+      const result = await work(this);
+      try {
+        this.handle.exec("COMMIT");
+      } catch (error) {
+        throw this.wrap("commit", error);
+      }
+      return result;
+    } catch (error) {
+      if (began) {
+        try {
+          this.handle.exec("ROLLBACK");
+        } catch {
+          // The original error is more useful than a secondary rollback failure.
+        }
       }
       throw error instanceof Error ? error : new DatabaseError(String(error), { cause: error });
     } finally {
