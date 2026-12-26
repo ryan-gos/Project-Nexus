@@ -1,9 +1,9 @@
 # Contract Test Specification — Provider / Agent / Session
 
-**Status:** Wave 01.1 (Stabilization & Hardening) + Wave 02-A implemented (ADRs 012-015)
-**Owner:** A4 — QA & Regression Engineer
-**Sources of truth:** `packages/contracts/src`, `docs/architecture/contracts.md`, `docs/architecture/reviews/*`, `docs/architecture/adr/ADR-009..011`, `docs/wave-02/recommendations.md`
-**Guard suites:** `tests/wave-01.1-contracts.test.ts` (runtime invariants + static declaration/import guards), `tests/wave-02a-contracts.test.ts` (Wave 02-A A1/A2/A3 runtime contracts), `tests/wave-02a-boundaries.test.ts` (additive API, dependency/cycle, error/event, CI/typecheck guards)
+**Status:** Wave 01.1 (Stabilization & Hardening) + Wave 02-A implemented (ADRs 012-015) + Wave 02-B implemented (ADRs 016-017)
+**Owner:** A4 — QA & Regression Engineer (Wave 02-B verification by B3 — Integration & QA Engineer)
+**Sources of truth:** `packages/contracts/src`, `docs/architecture/contracts.md`, `docs/architecture/reviews/*`, `docs/architecture/adr/ADR-009..011`, `docs/architecture/adr/ADR-016..017`, `docs/wave-02/recommendations.md`
+**Guard suites:** `tests/wave-01.1-contracts.test.ts` (runtime invariants + static declaration/import guards), `tests/wave-02a-contracts.test.ts` (Wave 02-A A1/A2/A3 runtime contracts), `tests/wave-02a-boundaries.test.ts` (additive API, dependency/cycle, error/event, CI/typecheck guards), `tests/wave-02b-provider-runtime.test.ts` (Wave 02-B B1 ProviderRuntime), `tests/wave-02b-agent-runtime.test.ts` (Wave 02-B B2 AgentRegistry/tool policy/AgentRuntime), `tests/wave-02b-boundaries.test.ts` (Wave 02-B additive API vs Wave 02-A baseline, dependency/cycle, error/event, CI/typecheck guards)
 
 This document splits every contract obligation into two layers:
 
@@ -22,6 +22,17 @@ This document splits every contract obligation into two layers:
 > now backed by additive `AgentError` / `SessionError` subclasses. Independent Wave 02-A verification
 > lives in `tests/wave-02a-contracts.test.ts` (30 tests) and `tests/wave-02a-boundaries.test.ts`
 > (12 tests); see `docs/wave-02a/acceptance-report.md`.
+>
+> **Wave 02-B update (ADRs 016-017):** the `ProviderRuntime` service (model catalog,
+> adapter lifecycle, capability-aware dispatch, timeout/cancel mapping, optional
+> metrics/diagnostics/logger hooks, `createProviderRuntimeModule`) and the agent runtime
+> service (`AgentRegistry`, tool policy `allow/deny/ask`, `AgentRuntime` with additive
+> `AgentRunOptions.context?` / `provider?: AgentProviderPort`) have landed additively over
+> `provider@1.1.0` / `agent@1.1.0` with no contract version change. Independent verification:
+> `tests/wave-02b-provider-runtime.test.ts` (21 tests), `tests/wave-02b-agent-runtime.test.ts`
+> (26 tests), `tests/wave-02b-boundaries.test.ts` (11 tests — additive API vs Wave 02-A baseline
+> commit `1a691de`, dependency/cycle guards, error/event consistency, CI/typecheck coverage);
+> see `docs/wave-02b/acceptance-report.md`.
 
 Each domain section ends with a **tests-vs-contract consistency matrix** (contract surface → source →
 existing test → status → Wave 02 test needed).
