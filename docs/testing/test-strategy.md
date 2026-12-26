@@ -1,6 +1,6 @@
 # Test Strategy
 
-**Status:** Wave 01 baseline (v0.1)
+**Status:** Wave 01 baseline (v0.1) + Wave 01.1 hardening additions
 **Owner:** QA & Integration Engineer
 
 ## 1. Goals
@@ -18,13 +18,15 @@
 | Integration | Kernel + modules + events + config + services together; workspace against the real filesystem; SQLite against real temp files; migrations on a real database | `kernel.test.ts`, `workspace.test.ts`, `database-migrations.test.ts`, `cli.test.ts` |
 | End-to-end (CLI) | `runCli` command flow with captured IO: version/help/doctor/init/status/migrate, error exit codes | `packages/cli/test/cli.test.ts` |
 | Contract version gate | Provider contract-version rejection, checksum mismatch detection, manifest/config major gates | `provider-registry.test.ts`, `database-migrations.test.ts`, `config-store.test.ts`, `workspace.test.ts` |
+| Security regression | Workspace path confinement against traversal, absolute paths, symlinks, junctions, dangling links, sibling prefixes, Windows path spellings | `packages/core/test/workspace-security.test.ts`, `tests/wave-01.1-workspace-environment.test.ts` |
+| Contract invariants (root) | Provider/Agent/Session contract surfaces, registry/matrix consistency, error codes, event envelope/patterns, domain import acyclicity | `tests/wave-01.1-contracts.test.ts` (see `docs/testing/contract-test-spec.md`) |
 
 Future layers (later waves): property-based tests for config/path handling, fault injection for shutdown ordering, cross-platform CI matrix (Windows + Linux + macOS), performance budget tests using `MetricsRegistry`.
 
 ## 3. Runner and commands
 
 - Runner: Node's built-in `node:test` with `node:assert/strict`; TypeScript test files execute via Node 24 native type stripping (no test framework dependency).
-- `npm test` runs `scripts/test.mjs`, which finds `packages/*/test/**/*.test.ts` plus `tests/**/*.test.ts` (root Foundation acceptance suite) and spawns `node --disable-warning=ExperimentalWarning --test --test-reporter=spec <files>`.
+- `npm test` runs `scripts/test.mjs`, which finds `packages/*/test/**/*.test.ts` plus `tests/**/*.test.ts` (root Foundation acceptance and Wave 01.1 contract/environment suites) and spawns `node --disable-warning=ExperimentalWarning --test --test-reporter=spec <files>`.
 - `npm run build` must run before `npm test` (tests import packages through their built public entrypoints). `npm run verify` enforces this order.
 - CI (`.github/workflows/ci.yml`) runs `npm ci && npm run verify` on Node 24.
 
@@ -36,12 +38,14 @@ packages/infrastructure/test/    logger.test.ts, config-store.test.ts,
                                  database-migrations.test.ts, diagnostics-metrics.test.ts
 packages/core/test/              lifecycle.test.ts, event-bus.test.ts, config.test.ts,
                                  module-registry.test.ts, services.test.ts, kernel.test.ts,
-                                 workspace.test.ts, provider-registry.test.ts
+                                 workspace.test.ts, workspace-security.test.ts, provider-registry.test.ts
 packages/cli/test/               cli.test.ts
 tests/                           foundation.test.ts (Wave 01 Foundation acceptance through published roots)
+                                 wave-01.1-contracts.test.ts (contract invariants + import/declaration guards)
+                                 wave-01.1-workspace-environment.test.ts (Windows path/link compatibility)
 ```
 
-Rules: tests import only the package root (`@nexus/<pkg>`); one describe block per unit/behavior group; no test reaches into another package's `src`.
+Rules: tests import only the package root (`@nexus/<pkg>`); one describe block per unit/behavior group; no test reaches into another package's `src`. Exception: root suites may read `packages/contracts/src/*.ts` as text for static contract guards (declaration/optionality snapshot and import-direction checks), documented in `docs/testing/contract-test-spec.md`.
 
 ## 5. Determinism rules
 
@@ -68,6 +72,8 @@ Rules: tests import only the package root (`@nexus/<pkg>`); one describe block p
 | Provider abstraction + capability/version checks | `provider-registry.test.ts` |
 | CI runs checks and tests | `.github/workflows/ci.yml` -> `npm run verify` |
 | Full-stack foundation acceptance (kernel, workspace, events, config, migrations, logger, CLI, boundaries) through published package roots | `tests/foundation.test.ts` |
+| Workspace path confinement (realpath): traversal, absolute paths, external/internal symlinks, nested chains, junctions, dangling links, sibling prefixes, Windows path spellings, linked files root | `packages/core/test/workspace-security.test.ts` (10 tests), `tests/wave-01.1-workspace-environment.test.ts` (5 tests) |
+| Provider / Agent / Session contract invariants: CONTRACT_VERSION + registry/matrix, error codes/subclasses, event envelope/patterns, provider contract-version gate, stable surfaces, additive-only baseline, acyclic imports | `tests/wave-01.1-contracts.test.ts` (7 tests); specification and matrix in `docs/testing/contract-test-spec.md` |
 
 ## 7. Flake and failure policy
 
