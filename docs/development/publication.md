@@ -1,6 +1,6 @@
 # First Public Release Runbook
 
-**Status:** Pre-flight complete — blocked on GitHub authentication (user action required)
+**Status:** PUBLISHED — public repository created, full `main` history pushed, `main` protected
 **Owner:** Project Conductor
 **Target:** public repository `Project-Nexus`, branch `main`
 
@@ -89,3 +89,32 @@ Permissions policy:
    full history.
 3. **Displayed identity** — commits are authored as `Project Nexus Conductor <nexus@local>` and
    `D4 QA <...@local>`; these are local placeholders, not personal addresses.
+
+## 6. Publication result (2026-12-26)
+
+| Item | Value |
+| --- | --- |
+| Repository | https://github.com/ryan-gos/Project-Nexus |
+| Visibility | public (`private: false`) |
+| Default branch | `main` |
+| Detected license | `mit` (plus the separate `AI-USAGE-POLICY.md` condition) |
+| Remote | `origin` -> `https://github.com/ryan-gos/Project-Nexus.git` |
+| Remote HEAD | `refs/heads/main` = `fddfdb5c3fa64228a263d3b04439b62609461a1d` |
+| Commit count | 49 local = 49 remote, same tip |
+| Branch protection | force-push disabled, branch deletion disabled, no required reviews, admins not enforced |
+| Collaborators | 1 (owner `ryan-gos` only) |
+| Tags / releases | 0 / 0 (none created) |
+| CI on first push | `CI` workflow: completed / success (30s) |
+
+Authentication used: GitHub CLI 2.108.0, device-flow login as `ryan-gos` with scopes
+`gist`, `read:org`, `repo`, `workflow` (expiring refreshable token stored in the OS keyring).
+
+Access model:
+
+- Owner `ryan-gos` holds admin/maintain/push/pull/triage.
+- OpenCode operates through the owner's CLI session (same effective rights: write, push, maintain).
+- No other collaborators were added.
+- External users read the repository and may open pull requests from forks; direct pushes are
+  not possible for them.
+
+Still intentionally absent: GitHub Release, tags, deploy keys and webhooks.
