@@ -160,3 +160,18 @@ No functional defects were found in A1/A2/A3 behavior: every specified contract,
 - Updated `docs/testing/test-strategy.md` (Wave 02-A status/layers/layout/coverage map).
 - Updated `docs/testing/contract-test-spec.md` (Wave 02-A status note, guard suites, P-C6 supersession, coverage of implemented items).
 - No production source, existing package tests, scripts, CI, or existing root tests were modified.
+
+## Addendum — Conductor integration fixes (post-A4)
+
+After A4's commit was merged into `main` (`5b42e41`), the conductor closed the low-severity documentation
+defects reported by A4:
+
+| Defect | Resolution | Files |
+| --- | --- | --- |
+| D-Q1 | Documented `SessionError` category `invalid-session` (explicit empty `id` on `InMemorySessionStore.create`) in the error-model table and the session runtime paragraph. | `docs/architecture/contracts.md` |
+| D-Q2 | Updated the review index status: Wave 02-A implementation landed (ADR-012…015); proposal names differ from the implemented names and code/ADRs/contracts.md are authoritative. | `docs/architecture/reviews/README.md` |
+| D-Q3 | Added `tests/wave-02a-contracts.test.ts` and `tests/wave-02a-boundaries.test.ts` to the contract test map; included `invalid-session` in the `SessionError` row. | `docs/architecture/contracts.md` |
+
+Final gate on `main` after the fixes: `npm run format` -> 0 rewrites; `npm run verify` -> `VERIFY_EXIT=0`
+with format:check, lint, build, typecheck (packages + root tests) and 258 tests / 57 suites passing,
+0 failed, 0 skipped.

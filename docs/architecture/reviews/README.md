@@ -1,6 +1,13 @@
 # Architecture Contract Reviews — Wave 01.1
 
-**Status:** Wave 01.1 (Stabilization & Hardening) — review complete, proposals pending Wave 02 approval
+**Status:** Wave 01.1 review complete; Wave 02-A implementation landed (ADR-012, ADR-013, ADR-014, ADR-015)
+
+> **Wave 02-A note:** the additive domain contracts were implemented in Wave 02-A under ADR-012 (domain
+> version registry and gate: `provider`/`agent`/`session` 1.1.0), ADR-013 (provider runtime),
+> ADR-014 (agent runtime) and ADR-015 (session runtime). The implemented names differ in places from
+> the proposal sketches below (for example `ModelMetadata`, `ProviderInvokeOptions`, `AgentRunHandle`,
+> `ResumeResult`); the code, ADRs and `docs/architecture/contracts.md` are authoritative. The review
+> text is kept as the Wave 01.1 historical record.
 **Owner:** A3 — Architecture Contract Engineer
 **Scope:** Provider Runtime, Agent Runtime, Session Manager public contracts (review only — no runtime implementation, no code changes)
 
@@ -89,7 +96,9 @@ changes existing public APIs; every proposal is marked **Proposed (Wave 02)**.
 
 ## Public API changes proposed (for conductor approval)
 
-None applied in Wave 01.1. The following are **proposals** requiring approval before Wave 02 implementation:
+None applied in Wave 01.1. The following proposals were reviewed for Wave 02-A and have since been
+implemented in adapted form (see the Wave 02-A note above and ADR-012…015); the list below is the
+original Wave 01.1 proposal record:
 
 - `provider@1.1.0`: `ModelRef`, `ModelDescriptor`, `ModelCapabilityDescriptor`, `ProviderRequest`, `ProviderResponse`, `ProviderStreamChunk`, `ProviderMessage`, `ProviderToolCall`, `ProviderToolResult`, `ProviderInvokeOptions`, `ProviderErrorCategory`, exported `PROVIDER_ID_PATTERN`; optional `ProviderAdapter.invoke/stream/listModels`.
 - `agent@1.1.0`: `AgentError`, `AGENT_ID_PATTERN`, `AgentRun`, `AgentRunState`, `AgentRunEvent`, tool types, structured task I/O; optional `AgentContext`/`AgentAdapter` extensions; optional `AgentDescriptor.contractVersion`.
