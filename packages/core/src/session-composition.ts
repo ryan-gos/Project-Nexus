@@ -56,6 +56,23 @@ export interface CompositionOptions extends KernelOptions {
    * or `sessionStore` is supplied; `true` requires one of them.
    */
   sessions?: boolean;
+  /**
+   * Wire the kernel EventBus onto the kernel-owned ProviderRuntime so
+   * `nexus.provider.request.*` events fire during invoke/stream (Wave 02-E,
+   * ADR-024). Defaults to `true`; `false` leaves the runtime without an event
+   * publisher so no provider events are emitted.
+   */
+  providerEvents?: boolean;
+}
+
+/**
+ * Attaches the kernel EventBus to the kernel-owned ProviderRuntime in place
+ * (Wave 02-E, ADR-024) unless `enabled` is `false`. Internal helper: no new
+ * package export and no extra import (session-composition keeps only ./kernel.js).
+ */
+function wireProviderEvents(kernel: NexusKernel, enabled?: boolean): void {
+  if (enabled === false) return;
+  kernel.providerRuntime.attachEvents(kernel.events);
 }
 
 /**
@@ -134,6 +151,7 @@ export function createSessionStoreModule(options: SessionStoreModuleOptions): Ne
  * nothing is registered when neither `sessionStore` nor `database` is given.
  */
 export function registerSessionComposition(kernel: NexusKernel, options: CompositionOptions): void {
+  wireProviderEvents(kernel, options.providerEvents);
   const sessionStore = options.sessionStore;
   const database = options.database;
   const migrateSessions = options.migrateSessions;

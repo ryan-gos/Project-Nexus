@@ -561,6 +561,13 @@ export interface ProviderRuntimeOptions {
    * completed/failed event. Emission is best-effort; publisher failures never affect dispatch.
    */
   events?: EventPublisher;
+  /**
+   * Optional default provider id used by resolveRoute() when no model is passed
+   * (Wave 02-E, ADR-024). Applied in the constructor only when the registry has
+   * the provider; an unknown id is ignored with a logger warning so misconfigured
+   * defaults never break runtime construction.
+   */
+  defaultProvider?: string;
 }
 
 /** Structural guard: a usable registry must expose has(), list() and create() functions. */
@@ -596,6 +603,62 @@ function copyModel(model: ModelMetadata): ModelMetadata {
   return { ...model };
 }
 
+/** Resolved routing target produced by `ProviderRuntime.resolveRoute()` (Wave 02-E). */
+interface ResolvedProviderRoute {
+  providerId: string;
+  modelId: string;
+  variant?: string;
+}
+
+/** One provider route with its cached model catalog (Wave 02-E `routes()`). */
+interface ProviderRoute {
+  providerId: string;
+  models: readonly ModelMetadata[];
+}
+
+/** Failure captured by `refreshAllModels()` and reported through `refreshErrors()` (Wave 02-E). */
+interface ProviderRefreshError {
+  providerId: string;
+  error: ProviderError;
+}
+
+interface ParsedRouteString {
+  providerId: string;
+  modelId: string;
+  variant?: string;
+}
+
+/** Router error: ProviderError category "invalid-request" with structured details. */
+function routeError(message: string, details: Record<string, unknown>): ProviderError {
+  return new ProviderError(message, {
+    retryable: false,
+    details: { category: "invalid-request", ...details },
+  });
+}
+
+/**
+ * Parses "provider/model" or "provider/model@variant". Returns undefined for any
+ * malformed shape so the caller can raise one consistent invalid-request error.
+ * The variant separator is the last "@" in the model segment; provider ids are
+ * validated separately against the registry.
+ */
+function parseRouteString(value: string): ParsedRouteString | undefined {
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed !== value) return undefined;
+  const slash = value.indexOf("/");
+  if (slash <= 0 || slash === value.length - 1) return undefined;
+  const providerId = value.slice(0, slash);
+  const modelSegment = value.slice(slash + 1);
+  if (providerId.length === 0 || providerId.includes("@") || /\s/.test(providerId)) return undefined;
+  if (modelSegment.length === 0 || modelSegment.includes("/") || /\s/.test(modelSegment)) return undefined;
+  const at = modelSegment.lastIndexOf("@");
+  if (at === -1) {
+    return modelSegment.length > 0 ? { providerId, modelId: modelSegment } : undefined;
+  }
+  if (at <= 0 || at === modelSegment.length - 1) return undefined;
+  return { providerId, modelId: modelSegment.slice(0, at), variant: modelSegment.slice(at + 1) };
+}
+
 /**
  * Provider runtime service over a ProviderRegistry. Additive to the Wave 02-A
  * helpers (validateProviderRequest / invokeProvider / collectProviderStream):
@@ -614,9 +677,11 @@ export class ProviderRuntime {
   private readonly logger: Logger;
   private readonly diagnostics?: DiagnosticSink;
   private readonly metrics?: MetricsRecorder;
-  private readonly events?: EventPublisher;
+  private events?: EventPublisher;
   private readonly adapters = new Map<string, ProviderAdapter>();
   private readonly modelCatalog = new Map<string, ModelMetadata[]>();
+  private defaultProviderId: string | undefined;
+  private lastRefreshErrors: ProviderRefreshError[] = [];
 
   constructor(options: ProviderRuntimeOptions) {
     if (!isRecord(options) || !isProviderRuntimeRegistry(options.registry)) {
@@ -630,6 +695,26 @@ export class ProviderRuntime {
     this.diagnostics = options.diagnostics;
     this.metrics = options.metrics;
     this.events = options.events;
+    const configuredDefault = options.defaultProvider;
+    if (configuredDefault !== undefined) {
+      if (isNonEmptyString(configuredDefault) && this.registry.has(configuredDefault)) {
+        this.defaultProviderId = configuredDefault;
+      } else {
+        this.logger.warn("default provider is not registered; ignoring defaultProvider option", {
+          providerId: configuredDefault,
+        });
+      }
+    }
+  }
+
+  /**
+   * Attaches (or clears) the event publisher used for `nexus.provider.request.*`
+   * events (Wave 02-E, ADR-024). Additive: lets composition wire the kernel's
+   * EventBus onto the kernel-owned runtime without re-constructing it, so
+   * service identity and kernel shutdown/dispose ownership stay unchanged.
+   */
+  attachEvents(events: EventPublisher | undefined): void {
+    this.events = events;
   }
 
   // ----- Model catalog / discovery -----
@@ -727,6 +812,187 @@ export class ProviderRuntime {
       );
     }
     return model;
+  }
+
+  // ----- Routing (Wave 02-E, ADR-024) -----
+
+  /**
+   * Sets or clears the default provider used by resolveRoute() when no model is
+   * given. `null`/`undefined` clear the default. Any other value must be a
+   * non-empty string naming a provider registered in the registry; otherwise
+   * ProviderError category "invalid-request" is thrown.
+   */
+  setDefaultProvider(providerId: string | null | undefined): void {
+    if (providerId === null || providerId === undefined) {
+      this.defaultProviderId = undefined;
+      return;
+    }
+    if (!isNonEmptyString(providerId)) {
+      throw routeError("Default provider id must be a non-empty string", { providerId });
+    }
+    if (!this.registry.has(providerId)) {
+      throw routeError('Cannot set default provider: provider "' + providerId + '" is not registered', {
+        providerId,
+      });
+    }
+    this.defaultProviderId = providerId;
+  }
+
+  /** Returns the configured default provider id, or undefined when none is set. */
+  defaultProvider(): string | undefined {
+    return this.defaultProviderId;
+  }
+
+  /**
+   * Resolves a route string ("provider/model" or "provider/model@variant"), a
+   * ModelRef or `undefined` (default provider + first listed model of that
+   * provider) into a validated { providerId, modelId, variant? } target.
+   *
+   * Rules (ADR-024):
+   * - `undefined` requires a default provider and a non-empty cached catalog for
+   *   it; the first listed model is chosen. Empty catalogs never resolve to an
+   *   empty model id.
+   * - The provider must be registered in the registry.
+   * - When the provider's cached catalog is non-empty, the model must be listed;
+   *   before a catalog exists any non-empty model id is accepted (same rule as
+   *   invoke/stream).
+   * - Malformed inputs and unknown providers/models throw ProviderError category
+   *   "invalid-request" with structured details.
+   */
+  resolveRoute(model?: ModelRef | string | undefined): ResolvedProviderRoute {
+    let providerId: string;
+    let modelId: string;
+    let variant: string | undefined;
+
+    if (model === undefined) {
+      const defaultId = this.defaultProviderId;
+      if (defaultId === undefined) {
+        throw routeError("No default provider is configured; call setDefaultProvider() or pass a model route", {});
+      }
+      providerId = defaultId;
+      const catalog = this.modelCatalog.get(defaultId);
+      const first = catalog !== undefined && catalog.length > 0 ? catalog[0] : undefined;
+      if (first === undefined) {
+        throw routeError(
+          'Default provider "' + defaultId + '" has no listed models; refresh models or pass an explicit model route',
+          { providerId: defaultId },
+        );
+      }
+      modelId = first.modelId;
+    } else if (typeof model === "string") {
+      const parsed = parseRouteString(model);
+      if (parsed === undefined) {
+        throw routeError("Invalid model route string; expected \"provider/model\" or \"provider/model@variant\"", {
+          route: model,
+        });
+      }
+      providerId = parsed.providerId;
+      modelId = parsed.modelId;
+      variant = parsed.variant;
+    } else if (isRecord(model)) {
+      if (!isNonEmptyString(model.providerId)) {
+        throw routeError("Model route providerId must be a non-empty string", {
+          providerId: model.providerId,
+        });
+      }
+      if (!isNonEmptyString(model.modelId)) {
+        throw routeError("Model route modelId must be a non-empty string", {
+          providerId: model.providerId,
+          modelId: model.modelId,
+        });
+      }
+      if (model.variant !== undefined && !isNonEmptyString(model.variant)) {
+        throw routeError("Model route variant must be a non-empty string when provided", {
+          providerId: model.providerId,
+          modelId: model.modelId,
+          variant: model.variant,
+        });
+      }
+      providerId = model.providerId;
+      modelId = model.modelId;
+      variant = model.variant;
+    } else {
+      throw routeError("Model route must be a string, a ModelRef object or undefined", {});
+    }
+
+    if (!this.registry.has(providerId)) {
+      throw routeError('Cannot resolve route: provider "' + providerId + '" is not registered', {
+        providerId,
+        modelId,
+      });
+    }
+    const catalog = this.modelCatalog.get(providerId);
+    if (catalog !== undefined && catalog.length > 0) {
+      if (!catalog.some((entry) => entry.modelId === modelId)) {
+        throw routeError(
+          'Model "' +
+            modelId +
+            '" is not listed by provider "' +
+            providerId +
+            '"; refresh models and use a listed model',
+          {
+            providerId,
+            modelId,
+            available: catalog.map((entry) => entry.modelId),
+          },
+        );
+      }
+    }
+    const resolved: ResolvedProviderRoute = { providerId, modelId };
+    if (variant !== undefined) resolved.variant = variant;
+    return resolved;
+  }
+
+  /**
+   * Aggregated catalog view across refreshable providers: one entry per provider
+   * with a created adapter (currently registered in the registry), in registry
+   * order, with copies of its cached models (empty when never refreshed).
+   */
+  routes(): ProviderRoute[] {
+    const result: ProviderRoute[] = [];
+    for (const providerId of this.registry.list()) {
+      if (!this.adapters.has(providerId)) continue;
+      const models = (this.modelCatalog.get(providerId) ?? []).map(copyModel);
+      result.push({ providerId, models });
+    }
+    return result;
+  }
+
+  /**
+   * Refreshes the cached catalog for every created adapter. A failing adapter
+   * (listModels throwing) does not abort the sweep: its error is captured in
+   * `refreshErrors()` and the remaining providers are still refreshed.
+   * Returns the number of providers refreshed successfully (adapters without
+   * listModels count as refreshed with an empty catalog).
+   */
+  async refreshAllModels(): Promise<number> {
+    const errors: ProviderRefreshError[] = [];
+    let refreshed = 0;
+    for (const providerId of [...this.adapters.keys()]) {
+      try {
+        await this.refreshModels(providerId);
+        refreshed += 1;
+      } catch (error) {
+        errors.push({
+          providerId,
+          error:
+            error instanceof ProviderError
+              ? error
+              : new ProviderError('Provider "' + providerId + '" listModels failed: ' + errorMessage(error), {
+                  cause: error,
+                  retryable: false,
+                  details: { category: "provider-failed", providerId, method: "listModels" },
+                }),
+        });
+      }
+    }
+    this.lastRefreshErrors = errors;
+    return refreshed;
+  }
+
+  /** Failures collected by the most recent `refreshAllModels()` call (copies). */
+  refreshErrors(): ProviderRefreshError[] {
+    return this.lastRefreshErrors.map((entry) => ({ providerId: entry.providerId, error: entry.error }));
   }
 
   // ----- Adapter lifecycle -----
