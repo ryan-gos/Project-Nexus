@@ -28,6 +28,7 @@ import { coreConfigDefinition, type CoreConfig } from "./core-config.js";
 import { LifecycleMachine, assertModuleTransition, type KernelState } from "./lifecycle.js";
 import { ModuleRegistry } from "./module-registry.js";
 import { ProviderRegistry } from "./provider-registry.js";
+import { PROVIDER_RUNTIME_SERVICE_KEY, ProviderRuntime } from "./provider-runtime.js";
 import { ServiceContainer } from "./services.js";
 import { WorkspaceService } from "./workspace.js";
 
@@ -41,6 +42,15 @@ export interface KernelOptions {
   eventBusOptions?: EventBusOptions;
   diagnostics?: DiagnosticCollector;
   metrics?: MetricsRegistry;
+  /**
+   * Publish the kernel-owned ProviderRuntime under the
+   * `nexus.core.providerRuntime` service key from construction (and keep it
+   * registered for the kernel's lifetime). Defaults to `false` so existing
+   * composition (including `createProviderRuntimeModule` and callers that
+   * register their own service under that key) is unchanged; the runtime is
+   * always constructed and exposed as `kernel.providerRuntime`.
+   */
+  providerRuntime?: boolean;
 }
 
 export interface ModuleHealth {
@@ -78,6 +88,8 @@ export class NexusKernel {
   readonly modules: ModuleRegistry;
   readonly workspaces: WorkspaceService;
   readonly providers: ProviderRegistry;
+  /** Kernel-owned provider runtime; disposed on kernel stop (ADR-019). */
+  readonly providerRuntime: ProviderRuntime;
 
   private readonly lifecycle = new LifecycleMachine();
   private readonly moduleStates = new Map<string, ModuleState>();
@@ -140,6 +152,16 @@ export class NexusKernel {
       events: this.events,
     });
     this.services.register("nexus.core.providers", this.providers);
+
+    this.providerRuntime = new ProviderRuntime({
+      registry: this.providers,
+      logger: this.logger.child({}, "nexus.provider-runtime"),
+      diagnostics: this.diagnostics,
+      metrics: this.metrics,
+    });
+    if (options.providerRuntime === true) {
+      this.services.register(PROVIDER_RUNTIME_SERVICE_KEY, this.providerRuntime);
+    }
   }
 
   get state(): KernelState {
@@ -246,12 +268,15 @@ export class NexusKernel {
     const current = this.lifecycle.state;
     if (current === "stopped") return;
     if (current === "created") {
+      const errors: NexusError[] = [];
+      await this.disposeProviderRuntime(errors);
       this.lifecycle.transition("stopped", "stopped before initialization");
       await this.events.emit(CoreEventTypes.KernelStopped, {
         kernelId: this.id,
         name: this.name,
         version: this.version,
       });
+      this.throwStopErrors(errors);
       return;
     }
     if (current !== "initialized" && current !== "running" && current !== "failed") {
@@ -271,6 +296,9 @@ export class NexusKernel {
     for (const module of order) {
       await this.stopModule(module, errors);
     }
+    // Modules stop/dispose first; provider adapters owned by the kernel runtime
+    // are disposed next, before the kernel reaches "stopped" (ADR-019).
+    await this.disposeProviderRuntime(errors);
 
     this.lifecycle.transition("stopped");
     this.metrics.observe("nexus.kernel.stop.duration", performance.now() - startedAt);
@@ -281,14 +309,27 @@ export class NexusKernel {
     });
     this.logger.info("kernel stopped", { kernelId: this.id });
 
-    if (errors.length > 0) {
-      const aggregate = new NexusError(`Kernel stopped with ${errors.length} error(s)`, {
-        code: ErrorCodes.LIFECYCLE,
-        details: { errors: errors.map((error) => error.toJSON()) },
-      });
-      this.diagnostics.capture(aggregate, { severity: "error" });
-      throw aggregate;
+    this.throwStopErrors(errors);
+  }
+
+  private async disposeProviderRuntime(errors: NexusError[]): Promise<void> {
+    try {
+      await this.providerRuntime.disposeAll();
+    } catch (error) {
+      const failure = toNexusError(error, ErrorCodes.LIFECYCLE);
+      errors.push(failure);
+      this.diagnostics.capture(failure, { severity: "error" });
     }
+  }
+
+  private throwStopErrors(errors: NexusError[]): void {
+    if (errors.length === 0) return;
+    const aggregate = new NexusError(`Kernel stopped with ${errors.length} error(s)`, {
+      code: ErrorCodes.LIFECYCLE,
+      details: { errors: errors.map((error) => error.toJSON()) },
+    });
+    this.diagnostics.capture(aggregate, { severity: "error" });
+    throw aggregate;
   }
 
   health(): KernelHealth {
