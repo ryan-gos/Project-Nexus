@@ -181,3 +181,21 @@ No functional defect was found in the required B1/B2 behaviors: every gate item 
 - Updated `docs/testing/test-strategy.md` (Wave 02-B status, layers, runner, layout, coverage map).
 - Updated `docs/testing/contract-test-spec.md` (Wave 02-B status, sources/guard suites, Wave 02-B update note).
 - No production source, package tests, scripts, CI, existing root tests, or `docs/architecture/**` files were modified.
+
+## Addendum — Conductor integration fixes (post-B3)
+
+After B3's commit was merged into `main` (`fb3bcdf`), the conductor closed the documentation defects and
+recorded the remaining findings as follow-ups:
+
+| Defect | Resolution | Files |
+| --- | --- | --- |
+| D-B1 (Low, docs) | Added `tool-denied` to the `AgentError` category list in the error-model table. | `docs/architecture/contracts.md` |
+| D-B2 (Low, docs) | Added the Wave 02-B root/package runtime test rows to the contract test map (§9). | `docs/architecture/contracts.md` |
+| D-B3 (Low, robustness) | Accepted as Wave 02-C follow-up: `ProviderRuntime` should treat a `null` registry like a missing one (ProviderError `invalid-request`) and validate the registry before use. | `packages/core/src/provider-runtime.ts` (B1 follow-up) |
+| D-B4 (Medium, lifecycle) | Accepted as Wave 02-C design item: define adapter disposal at run end (`AgentRuntime.run` should dispose per-run adapters after `result()` settles) in ADR-017/implementation. | `packages/core/src/agent-runtime.ts` (B2 follow-up) |
+| D-B5 (Low) | Accepted as Wave 02-C: propagate `AgentTaskInput.metadata` into the run context/request or document it as ignored. | contracts/agent runtime (B2 follow-up) |
+| D-B6 (Low) | Accepted as Wave 02-C: export an `AgentErrorCategories` union constant (additive) mirroring `ProviderErrorCategories`. | `packages/contracts/src/errors.ts` (Architect follow-up) |
+
+Final gate on `main` after the fixes: `npm run format` -> 0 rewrites; `npm run verify` -> `VERIFY_EXIT=0`
+with format:check, lint, build, typecheck (packages + root tests) and 349 tests / 82 suites passing,
+0 failed, 0 skipped.

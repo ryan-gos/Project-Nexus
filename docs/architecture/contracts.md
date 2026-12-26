@@ -46,7 +46,7 @@ All errors extend `NexusError` (`packages/contracts/src/errors.ts`) and carry a 
 | `MigrationError` | `NEXUS_MIGRATION` | Invalid/duplicate migration, checksum mismatch, failing up/down |
 | `ContractError` | `NEXUS_CONTRACT` | Incompatible contract version, invalid contract definition |
 | `DependencyError` | `NEXUS_DEPENDENCY` | Reserved for dependency resolution failures |
-| `AgentError` | `NEXUS_AGENT` | Agent run transition/cancellation/timeout/failure (`details.category`: `invalid-transition`, `cancelled`, `timeout`, `agent-failed`) |
+| `AgentError` | `NEXUS_AGENT` | Agent run transition/cancellation/timeout/failure/tool denial (`details.category`: `invalid-transition`, `cancelled`, `timeout`, `agent-failed`, `tool-denied`) |
 | `SessionError` | `NEXUS_SESSION` | Session lifecycle/store/checkpoint/resume failures (`details.category`: `invalid-transition`, `invalid-session`, `not-found`, `deleted`, `conflict`, `invalid-checkpoint`, `invalid-message`, `invalid-options`) |
 | — (base) | `NEXUS_UNKNOWN`, `NEXUS_EVENT` | Normalization fallback, event bus errors |
 
@@ -148,6 +148,9 @@ Records live under `files/`. Paths are relative to `files/`; absolute paths, NUL
 | Agent runtime state machine / controller | `packages/core/test/agent-runtime.test.ts` |
 | Agent registry, tool permissions, runtime service | `packages/core/test/agent-runtime-service.test.ts` |
 | Session lifecycle / in-memory store / resume | `packages/core/test/session-runtime.test.ts` |
+| Wave 02-B provider runtime (ProviderRuntime) | `packages/core/test/provider-runtime-service.test.ts`, `tests/wave-02b-provider-runtime.test.ts` |
+| Wave 02-B agent runtime (AgentRegistry/AgentRuntime/provider port) | `packages/core/test/agent-runtime-service.test.ts`, `tests/wave-02b-agent-runtime.test.ts` |
+| Wave 02-B additive API / dependency / event boundary checks | `tests/wave-02b-boundaries.test.ts` |
 | Wave 02-A independent contract verification | `tests/wave-02a-contracts.test.ts` |
 | Wave 02-A additive API / dependency / event / CI boundary checks | `tests/wave-02a-boundaries.test.ts` |
 | Database / migrations | `packages/infrastructure/test/database-migrations.test.ts` |
