@@ -116,5 +116,5 @@ runtime dependencies.
 
 - Register `SqliteSessionStore` behind a `NexusModule`/service key when session lifecycle wiring
   lands (requires a service-contract decision).
-- Optional: busy-timeout/retry policy for multi-connection contention and optimistic `revision`
-  checks for concurrent status transitions.
+- Busy-timeout/retry policy and the read-transaction snapshot for `resume()` are delivered by
+  ADR-023 (Wave 02-D); optimistic `revision` checks remain a future follow-up.

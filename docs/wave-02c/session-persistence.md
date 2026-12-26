@@ -150,8 +150,8 @@ enumerated the migration list. They were updated (not weakened) to include the n
 ## Risks and gaps
 
 - `persistence-failed` is documented in `docs/architecture/contracts.md` §3 (SessionError row).
-- `resume` reads are not wrapped in a transaction (TOCTOU under concurrent writers); there is no
-  optimistic `revision` check and no busy-timeout retry.
+- `resume` reads are wrapped in a read-transaction snapshot and busy timeout/retry are available
+  (ADR-023, Wave 02-D supersedes this Wave 02-C note); there is still no optimistic `revision` check.
 - JSON round-trip clone differs from `structuredClone` for non-JSON values (`undefined` keys are
   dropped; `Date`/`Map`/`Set` are not preserved; circular references are rejected by the SQLite
   store while `InMemorySessionStore` accepts them — documented divergence, ADR-018 §Decision 5).

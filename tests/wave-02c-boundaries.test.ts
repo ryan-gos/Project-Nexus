@@ -460,9 +460,37 @@ const WAVE_02C_NEW_FILES: Record<string, readonly string[]> = {
   "packages/infrastructure/src/migrations/0002-sessions.ts": ["sessionsMigration"],
 };
 
-// Additive Wave 02-C public exports expected on top of the 02b5a74 baseline.
+// Additive public exports expected on top of the 02b5a74 baseline: Wave 02-C plus the
+// approved additive Wave 02-D runtime domain event contracts.
 const WAVE_02C_EXPECTED_ADDITIONS: Record<string, readonly string[]> = {
   "packages/contracts/src/errors.ts": ["AgentErrorCategories", "AgentErrorCategory"],
+  "packages/contracts/src/agent.ts": [
+    "AgentRunEventBase",
+    "AgentRunStartedEventPayload",
+    "AgentRunSucceededEventPayload",
+    "AgentRunFailedEventPayload",
+    "AgentRunCancelledEventPayload",
+    "AgentRunEventPayload",
+  ],
+  "packages/contracts/src/provider.ts": [
+    "ProviderEventTypes",
+    "ProviderEventType",
+    "ProviderRequestMethod",
+    "ProviderRequestOutcome",
+    "ProviderRequestEventBase",
+    "ProviderRequestStartedEventPayload",
+    "ProviderRequestCompletedEventPayload",
+    "ProviderRequestFailedEventPayload",
+    "ProviderRequestEventPayload",
+  ],
+  "packages/contracts/src/session.ts": [
+    "SessionCreatedEventPayload",
+    "SessionArchivedEventPayload",
+    "SessionMessageAppendedEventPayload",
+    "SessionCheckpointSavedEventPayload",
+    "SessionResumedEventPayload",
+    "SessionEventPayload",
+  ],
 };
 
 const CORE_INDEX_MODULES = [
@@ -513,7 +541,7 @@ const INFRASTRUCTURE_INDEX_MODULES = [
 // ===========================================================================
 
 describe("Wave 02-C additive-only public API vs Wave 02-B baseline", () => {
-  it("keeps every baseline export of every package (removed/renamed = 0) and adds only the expected Wave 02-C exports", async () => {
+  it("keeps every baseline export of every package (removed/renamed = 0) and adds only the expected Wave 02-C/02-D exports", async () => {
     for (const [file, baselineNames] of Object.entries(WAVE_02B_BASELINE_EXPORTS)) {
       const current = collectExportNames(await readSource(file));
       const removed = baselineNames.filter((name) => !current.has(name));

@@ -289,10 +289,31 @@ const WAVE_02A_BASELINE_INDEX_MODULES = [
   "session-runtime",
 ] as const;
 
-// Additive Wave 02-B public exports (expected on top of the 1a691de baseline).
+// Additive public exports expected on top of the 1a691de baseline: Wave 02-B plus the
+// approved additive Wave 02-C/02-D runtime event and error-category contracts.
 const WAVE_02B_EXPECTED_ADDITIONS: Record<string, readonly string[]> = {
-  "packages/contracts/src/provider.ts": [],
-  "packages/contracts/src/agent.ts": ["AgentProviderPort", "AgentToolDecision", "AgentToolPolicy"],
+  "packages/contracts/src/provider.ts": [
+    "ProviderEventTypes",
+    "ProviderEventType",
+    "ProviderRequestMethod",
+    "ProviderRequestOutcome",
+    "ProviderRequestEventBase",
+    "ProviderRequestStartedEventPayload",
+    "ProviderRequestCompletedEventPayload",
+    "ProviderRequestFailedEventPayload",
+    "ProviderRequestEventPayload",
+  ],
+  "packages/contracts/src/agent.ts": [
+    "AgentProviderPort",
+    "AgentToolDecision",
+    "AgentToolPolicy",
+    "AgentRunEventBase",
+    "AgentRunStartedEventPayload",
+    "AgentRunSucceededEventPayload",
+    "AgentRunFailedEventPayload",
+    "AgentRunCancelledEventPayload",
+    "AgentRunEventPayload",
+  ],
   "packages/contracts/src/contract.ts": [],
   "packages/core/src/provider-runtime.ts": [
     "ProviderRuntimeRegistry",
@@ -321,7 +342,7 @@ const WAVE_02B_EXPECTED_ADDITIONS: Record<string, readonly string[]> = {
 // ===========================================================================
 
 describe("Wave 02-B additive-only public API vs Wave 02-A baseline", () => {
-  it("keeps every baseline export (removed/renamed = 0) and adds only the expected Wave 02-B exports", async () => {
+  it("keeps every baseline export (removed/renamed = 0) and adds only the expected Wave 02-B..02-D exports", async () => {
     for (const [file, baseline] of Object.entries(WAVE_02A_BASELINE_EXPORTS)) {
       const current = collectExportNames(await readSource(file));
       const removed = baseline.filter((name) => !current.has(name));

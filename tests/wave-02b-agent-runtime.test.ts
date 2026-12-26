@@ -876,7 +876,7 @@ describe("Wave 02-B B2: AgentRuntime tools, validation and failures", () => {
     });
   });
 
-  it("passes the provider port through without calling it and emits no reserved run events", async () => {
+  it("passes the provider port through without calling it and emits the run lifecycle events (Wave 02-D)", async () => {
     let providerCalls = 0;
     const port: AgentProviderPort = {
       async invoke() {
@@ -884,10 +884,10 @@ describe("Wave 02-B B2: AgentRuntime tools, validation and failures", () => {
         return { content: "unused", finishReason: "stop" };
       },
     };
-    let emitted = 0;
+    const emitted: string[] = [];
     const events: EventPublisher = {
       async emit(type, payload) {
-        emitted += 1;
+        emitted.push(type);
         return {
           id: "00000000-0000-4000-8000-000000000000",
           type,
@@ -913,7 +913,7 @@ describe("Wave 02-B B2: AgentRuntime tools, validation and failures", () => {
     assert.equal((await handle.result()).output, "ok");
     assert.equal(seenProvider, port);
     assert.equal(providerCalls, 0, "AgentRuntime must not call the provider port itself");
-    assert.equal(emitted, 0, "no agent run events are emitted yet");
+    assert.deepEqual(emitted, ["nexus.agent.run.started", "nexus.agent.run.succeeded"]);
   });
 });
 

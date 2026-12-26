@@ -28,6 +28,9 @@ ADRs record accepted architecture decisions for Project Nexus. The Wave 01 basel
 | ADR-018 | SQLite session store (0002_sessions, checkpoints, resume) | — (Wave 02-C) | Accepted |
 | ADR-019 | Kernel-owned ProviderRuntime composition | — (Wave 02-C) | Accepted |
 | ADR-020 | Runtime hardening: registry validation, adapter ownership, metadata propagation, error categories | — (Wave 02-C) | Accepted |
+| ADR-021 | Session store kernel wiring (nexus.core.sessions) | — (Wave 02-D) | Accepted |
+| ADR-022 | Runtime domain events and AgentSessionBridge | — (Wave 02-D) | Accepted |
+| ADR-023 | SQLite concurrency hardening (busy timeout, retries, read snapshot) | — (Wave 02-D) | Accepted |
 
 Rules:
 
