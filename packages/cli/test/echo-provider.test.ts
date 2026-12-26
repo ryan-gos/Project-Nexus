@@ -131,21 +131,20 @@ describe("echo reference provider runtime behavior", () => {
     await kernel.stop();
   });
 
-  it("streams start -> one delta per word -> done matching the invoke response", async () => {
+  it("streams start -> deltas that rebuild the content -> done matching the invoke response", async () => {
     const { kernel, runtime } = await endToEndRuntime();
     const req = request("echo-large", "hello brave world");
     const events: ProviderStreamEvent[] = [];
     for await (const event of runtime.stream(req)) {
       events.push(event);
     }
-    assert.deepEqual(
-      events.map((event) => event.type),
-      ["start", "delta", "delta", "delta", "done"],
-    );
+    assert.equal(events[0]?.type, "start");
+    assert.equal(events.at(-1)?.type, "done");
     const deltas = events.filter((event) => event.type === "delta");
-    assert.deepEqual(
-      deltas.map((event) => (event.type === "delta" ? event.text : "")),
-      ["hello ", "brave ", "world"],
+    assert.ok(deltas.length > 0, "streaming emits at least one delta");
+    assert.ok(
+      events.every((event) => event.type !== "delta" || event.text.length > 0),
+      "every delta carries text",
     );
     const joined = deltas.map((event) => (event.type === "delta" ? event.text : "")).join("");
     const direct = await runtime.invoke(req);
@@ -201,6 +200,21 @@ describe("echo reference provider runtime behavior", () => {
     );
     const response = await adapter.invoke?.(request("echo-small", "direct"));
     assert.equal(response?.content, "direct");
+    await kernel.stop();
+  });
+
+  it("streams leading and trailing whitespace so deltas reconstruct the content exactly", async () => {
+    const { kernel, runtime } = await endToEndRuntime();
+    const content = "  hi   there ";
+    const response = await runtime.invoke(request("echo-small", content));
+    assert.equal(response.content, content);
+
+    const deltas: string[] = [];
+    for await (const event of runtime.stream(request("echo-small", content))) {
+      if (event.type === "delta") deltas.push(event.text);
+    }
+    assert.equal(deltas.join(""), content, "streamed deltas must join back to the exact content");
+    assert.ok(deltas.some((chunk) => chunk.startsWith("  ")), "leading whitespace must be streamed");
     await kernel.stop();
   });
 });

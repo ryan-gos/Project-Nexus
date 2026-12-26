@@ -159,9 +159,11 @@ describe("Wave 02-E reference echo provider: end-to-end runtime", () => {
     for await (const event of runtime.stream(req)) {
       events.push(event);
     }
-    assert.deepEqual(
-      events.map((event) => event.type),
-      ["start", "delta", "delta", "delta", "done"],
+    assert.equal(events[0]?.type, "start");
+    assert.equal(events.at(-1)?.type, "done");
+    assert.ok(
+      events.every((event) => event.type !== "delta" || event.text.length > 0),
+      "every delta carries text",
     );
     const start = events[0];
     assert.deepEqual(start, {
@@ -169,10 +171,7 @@ describe("Wave 02-E reference echo provider: end-to-end runtime", () => {
       model: { providerId: ECHO_ID, modelId: "echo-large" },
     });
     const deltas = events.filter((event) => event.type === "delta");
-    assert.deepEqual(
-      deltas.map((event) => (event.type === "delta" ? event.text : "")),
-      ["hello ", "brave ", "world"],
-    );
+    assert.ok(deltas.length > 0, "streaming emits at least one delta");
     const joined = deltas
       .map((event) => (event.type === "delta" ? event.text : ""))
       .join("");

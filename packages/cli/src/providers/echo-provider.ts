@@ -104,9 +104,12 @@ function buildResponse(request: ProviderRequest): ProviderResponse {
   };
 }
 
-/** Splits content into per-word chunks that preserve whitespace so deltas join exactly. */
+/**
+ * Splits content into chunks that preserve every character so streamed deltas join back to the
+ * exact content, including leading and trailing whitespace.
+ */
 function wordChunks(content: string): string[] {
-  return content.match(/\S+\s*/g) ?? [];
+  return content.match(/\s+|\S+/g) ?? [];
 }
 
 function createEchoAdapter(): ProviderAdapter {

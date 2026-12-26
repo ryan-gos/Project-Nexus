@@ -192,6 +192,11 @@ Records live under `files/`. Paths are relative to `files/`; absolute paths, NUL
 | Wave 02-E CLI session commands | `packages/cli/test/session-commands.test.ts` |
 | Wave 02-E agent run orchestration | `packages/core/test/agent-runner.test.ts` |
 | Wave 02-E additive API / dependency / docs boundary checks | `tests/wave-02e-boundaries.test.ts` |
+| Wave 02-E independent: provider routing | `tests/wave-02e-provider-routing.test.ts` |
+| Wave 02-E independent: reference echo provider | `tests/wave-02e-echo-provider.test.ts` |
+| Wave 02-E independent: CLI session commands | `tests/wave-02e-cli-sessions.test.ts` |
+| Wave 02-E independent: agent run orchestration | `tests/wave-02e-agent-runner.test.ts` |
+| Wave 02-E docs consistency regression | `tests/wave-02e-docs-consistency.test.ts` |
 
 ## 10. Changing a contract
 

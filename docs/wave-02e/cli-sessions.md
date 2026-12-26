@@ -123,5 +123,5 @@ npm run format
   index exports; if a named export is wanted, update `WAVE_02C_EXPECTED_ADDITIONS` /
   `WAVE_02D_EXPECTED_ADDITIONS` for `packages/cli/src/index.ts` in those root tests (conductor
   follow-up).
-- `docs/architecture/adr/README.md` and the Wave 02-E acceptance report were not in this scope and
-  still need ADR-025 / E2 rows (follow-up for the conductor).
+- `docs/architecture/adr/README.md` now lists ADR-024/ADR-025/ADR-026, and the Wave 02-E
+  acceptance report is `docs/wave-02e/acceptance-report.md` (written by the conductor).

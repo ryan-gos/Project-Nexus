@@ -144,14 +144,11 @@ npm run verify
 npm run format
 ```
 
-## Known cross-workstream blocker (root test pinning)
+## Boundary pins (resolved during integration)
 
-`npm run verify` currently fails only in three assertions of
-`tests/wave-02d-boundaries.test.ts`, which pins the exact `packages/*/src` file set
-(baseline + the two Wave 02-D modules), the exact `packages/core/src/index.ts` re-export
-list, and the total source-file count (42). Adding `packages/core/src/agent-runner.ts` and its
-re-export line necessarily changes those three invariants, and this workstream is not allowed to
-edit `tests/*`. Everything else in `npm run verify` passes: format check, lint, build,
-typecheck, and all other tests (603/606 pass; the only 3 failures are those pinned assertions).
-A Wave 02-E owner of the root boundary suites needs to add `agent-runner` to the approved
-Wave 02-E file/export snapshot.
+Adding `packages/core/src/agent-runner.ts` and its `export * from "./agent-runner.js"` line
+changed three invariants pinned by `tests/wave-02d-boundaries.test.ts` (the `packages/*/src`
+file set, the `packages/core/src/index.ts` re-export list and the 42-file count). The conductor
+approved these additive Wave 02-E additions in the same change: the file set now includes
+`agent-runner.ts` and `packages/cli/src/providers/echo-provider.ts`, the re-export list includes
+`agent-runner`, and the graph-size assertion is 44. `npm run verify` is green.
