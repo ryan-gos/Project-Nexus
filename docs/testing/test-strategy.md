@@ -1,6 +1,6 @@
 # Test Strategy
 
-**Status:** Wave 01 baseline (v0.1) + Wave 01.1 hardening additions + Wave 02-A (Contract Infrastructure & Runtime Foundation) verification
+**Status:** Wave 01 baseline (v0.1) + Wave 01.1 hardening additions + Wave 02-A (Contract Infrastructure & Runtime Foundation) + Wave 02-B (Provider Runtime + Agent Runtime Provider Port) verification
 **Owner:** QA & Integration Engineer
 
 ## 1. Goals
@@ -22,13 +22,16 @@
 | Contract invariants (root) | Provider/Agent/Session contract surfaces, registry/matrix consistency, error codes, event envelope/patterns, domain import acyclicity | `tests/wave-01.1-contracts.test.ts` (see `docs/testing/contract-test-spec.md`) |
 | Wave 02-A domain/runtime contracts (root) | Domain contract registry/gate (1.0.0+1.1.0 accepted; exact rejection reasons), provider runtime validation/invoke/stream/timeout/abort, agent run state machine/cancel/timeout/failure, session state machine/in-memory store/checkpoints/resume/isolation | `tests/wave-02a-contracts.test.ts` (30 tests) |
 | Wave 02-A boundary guards (root) | Additive-only API vs Wave 01.1 baseline, dependency direction + acyclicity, error/event consistency, CI/typecheck coverage of root suites | `tests/wave-02a-boundaries.test.ts` (12 tests) |
+| Wave 02-B provider runtime (root) | `ProviderRuntime` model catalog, adapter lifecycle, `chat.completion` capability / unlisted-model dispatch gates, timeout/cancel/failure mapping, observability hooks, kernel module wrapper, real `ProviderRegistry` composition | `tests/wave-02b-provider-runtime.test.ts` (21 tests) |
+| Wave 02-B agent runtime (root) | `AgentRegistry`, tool policy, `AgentRuntime` context/provider port, cancel/timeout/failure categories, composition with a real `ProviderRuntime` without provider disposal | `tests/wave-02b-agent-runtime.test.ts` (26 tests) |
+| Wave 02-B boundary guards (root) | Additive-only API vs Wave 02-A baseline (commit `1a691de`), no reverse dependency / cycles, error + event consistency, CI/typecheck coverage of root suites | `tests/wave-02b-boundaries.test.ts` (11 tests) |
 
 Future layers (later waves): property-based tests for config/path handling, fault injection for shutdown ordering, cross-platform CI matrix (Windows + Linux + macOS), performance budget tests using `MetricsRegistry`.
 
 ## 3. Runner and commands
 
 - Runner: Node's built-in `node:test` with `node:assert/strict`; TypeScript test files execute via Node 24 native type stripping (no test framework dependency).
-- `npm test` runs `scripts/test.mjs`, which finds `packages/*/test/**/*.test.ts` plus `tests/**/*.test.ts` (root Foundation acceptance, Wave 01.1 contract/environment and Wave 02-A contract/boundary suites) and spawns `node --disable-warning=ExperimentalWarning --test --test-reporter=spec <files>`.
+- `npm test` runs `scripts/test.mjs`, which finds `packages/*/test/**/*.test.ts` plus `tests/**/*.test.ts` (root Foundation acceptance, Wave 01.1 contract/environment and Wave 02-A/Wave 02-B contract, runtime and boundary suites) and spawns `node --disable-warning=ExperimentalWarning --test --test-reporter=spec <files>`.
 - `tsconfig.tests.json` includes `packages/*/test/**/*.ts` and `tests/**/*.ts`, so `npm run typecheck` (part of `verify`) typechecks the root suites too.
 - `npm run build` must run before `npm test` (tests import packages through their built public entrypoints). `npm run verify` enforces this order.
 - CI (`.github/workflows/ci.yml`) runs `npm ci && npm run verify` on Node 24.
@@ -48,6 +51,9 @@ tests/                           foundation.test.ts (Wave 01 Foundation acceptan
                                  wave-01.1-workspace-environment.test.ts (Windows path/link compatibility)
                                  wave-02a-contracts.test.ts (Wave 02-A A1/A2/A3 independent contract + runtime tests)
                                  wave-02a-boundaries.test.ts (Wave 02-A additive API, dependency/cycle, error/event, CI/typecheck guards)
+                                 wave-02b-provider-runtime.test.ts (Wave 02-B B1 ProviderRuntime independent contract/runtime tests)
+                                 wave-02b-agent-runtime.test.ts (Wave 02-B B2 AgentRegistry/tool policy/AgentRuntime independent tests)
+                                 wave-02b-boundaries.test.ts (Wave 02-B additive API vs Wave 02-A baseline, dependency/cycle, error/event, CI/typecheck guards)
 ```
 
 Rules: tests import only the package root (`@nexus/<pkg>`); one describe block per unit/behavior group; no test reaches into another package's `src`. Exception: root suites may read `packages/contracts/src/*.ts` as text for static contract guards (declaration/optionality snapshot and import-direction checks), documented in `docs/testing/contract-test-spec.md`.
@@ -80,6 +86,7 @@ Rules: tests import only the package root (`@nexus/<pkg>`); one describe block p
 | Workspace path confinement (realpath): traversal, absolute paths, external/internal symlinks, nested chains, junctions, dangling links, sibling prefixes, Windows path spellings, linked files root | `packages/core/test/workspace-security.test.ts` (10 tests), `tests/wave-01.1-workspace-environment.test.ts` (5 tests) |
 | Provider / Agent / Session contract invariants: CONTRACT_VERSION + registry/matrix, error codes/subclasses, event envelope/patterns, provider contract-version gate, stable surfaces, additive-only baseline, acyclic imports | `tests/wave-01.1-contracts.test.ts` (7 tests); specification and matrix in `docs/testing/contract-test-spec.md` |
 | Wave 02-A contract foundation (A1/A2/A3): domain contract registry/gate, provider runtime, agent run runtime, session in-memory store/checkpoints/resume, additive-only API snapshot vs Wave 01.1 baseline, full import-graph acyclicity, error/event consistency, root test typecheck/CI coverage | `tests/wave-02a-contracts.test.ts` (30 tests), `tests/wave-02a-boundaries.test.ts` (12 tests), plus package suites `packages/contracts/test/{domain-contracts,runtime-contracts,provider-contracts}.test.ts`, `packages/core/test/{provider-version-gate,provider-runtime,agent-runtime,session-runtime}.test.ts` |
+| Wave 02-B provider runtime + agent runtime provider port (B1/B2): model catalog, adapter lifecycle, capability/unlisted-model dispatch gates, timeout/cancel/failure mapping, observability hooks, kernel module wrapper, `AgentRegistry`/tool policy/contract gate, `AgentRuntime` context + provider port, composition with `ProviderRuntime` (agent never disposes provider), additive-only API vs Wave 02-A baseline, no reverse dependency/cycles, error/event consistency, root test typecheck/CI coverage | `tests/wave-02b-provider-runtime.test.ts` (21 tests), `tests/wave-02b-agent-runtime.test.ts` (26 tests), `tests/wave-02b-boundaries.test.ts` (11 tests), plus package suites `packages/core/test/{provider-runtime-service,agent-runtime-service}.test.ts` |
 
 ## 7. Flake and failure policy
 
