@@ -15,4 +15,5 @@ export * from "./session-runtime.js";
 export * from "./agent-session-bridge.js";
 export * from "./agent-runner.js";
 export * from "./stream-framing.js";
+export * from "./sse.js";
 export * from "./observability-bridge.js";
