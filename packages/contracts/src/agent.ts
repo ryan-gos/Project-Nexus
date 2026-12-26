@@ -1,5 +1,12 @@
 import type { Logger } from "./logger.js";
-import type { CapabilityDescriptor, ProviderDescriptor } from "./provider.js";
+import type {
+  CapabilityDescriptor,
+  ProviderDescriptor,
+  ProviderInvokeOptions,
+  ProviderRequest,
+  ProviderResponse,
+  ProviderStreamEvent,
+} from "./provider.js";
 import type { SemVer } from "./version.js";
 
 export interface AgentDescriptor {
@@ -40,6 +47,17 @@ export interface AgentResponse {
 export interface AgentRunOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  /**
+   * Optional per-run execution context supplied by the agent runtime (additive, Wave 02-B).
+   * The runtime fills `runId` and `signal` with the canonical run values; adapters that
+   * predate this field simply ignore it.
+   */
+  context?: AgentExecutionContext;
+  /**
+   * Optional provider invocation port supplied by the agent runtime (additive, Wave 02-B).
+   * Agents call providers through this structural port; they never manage provider lifecycle.
+   */
+  provider?: AgentProviderPort;
 }
 
 export interface AgentAdapter {
@@ -59,6 +77,17 @@ export interface AgentFactory<TConfig extends Record<string, unknown> = Record<s
   create(config: TConfig, context: AgentContext): AgentAdapter | Promise<AgentAdapter>;
 }
 
+/**
+ * Structural provider port consumed by agent adapters (additive, Wave 02-B).
+ * The dependency direction is one-way: Agent -> Provider. The agent runtime receives an
+ * implementation from its caller and never creates, owns or disposes provider adapters.
+ * `invoke` is required; `stream` is optional and mirrors `ProviderAdapter`.
+ */
+export interface AgentProviderPort {
+  invoke(request: ProviderRequest, options?: ProviderInvokeOptions): Promise<ProviderResponse>;
+  stream?(request: ProviderRequest, options?: ProviderInvokeOptions): AsyncIterable<ProviderStreamEvent>;
+}
+
 /** Run states of a single agent run (distinct from kernel/module lifecycle states). */
 export const AgentStates = ["created", "running", "succeeded", "failed", "cancelled"] as const;
 
@@ -67,6 +96,14 @@ export type AgentState = (typeof AgentStates)[number];
 export const ToolPermissions = ["allow", "deny", "ask"] as const;
 
 export type ToolPermission = (typeof ToolPermissions)[number];
+
+/** Runtime decision for a tool spec: `allow -> allowed`, `deny -> denied`, `ask -> needs-approval`. */
+export type AgentToolDecision = "allowed" | "denied" | "needs-approval";
+
+/** Pluggable tool permission policy (additive, Wave 02-B). */
+export interface AgentToolPolicy {
+  evaluate(spec: AgentToolSpec): AgentToolDecision;
+}
 
 export interface AgentToolSpec {
   name: string;

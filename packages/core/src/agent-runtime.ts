@@ -1,14 +1,30 @@
 import {
   AgentError,
   AgentStates,
+  ConflictError,
   createId,
   FinishReasons,
+  NotFoundError,
+  ToolPermissions,
+  ValidationError,
+  assertDomainContractCompatible,
   type AgentAdapter,
+  type AgentContext,
+  type AgentDescriptor,
+  type AgentExecutionContext,
+  type AgentFactory,
+  type AgentProviderPort,
   type AgentRequest,
   type AgentResponse,
   type AgentRunHandle,
   type AgentRunOptions,
   type AgentState,
+  type AgentTaskInput,
+  type AgentToolDecision,
+  type AgentToolPolicy,
+  type AgentToolSpec,
+  type EventPublisher,
+  type Logger,
 } from "@nexus/contracts";
 
 /** Allowed agent run state transitions. Terminal states have no outgoing transitions. */
@@ -112,6 +128,8 @@ export class AgentRunController implements AgentRunHandle {
   private readonly request: AgentRequest;
   private readonly externalSignal?: AbortSignal;
   private readonly timeoutMs?: number;
+  private readonly context?: AgentExecutionContext;
+  private readonly provider?: AgentProviderPort;
   private readonly machine = new AgentStateMachine("created");
   private readonly abortController = new AbortController();
   private resultPromise?: Promise<AgentResponse>;
@@ -124,6 +142,8 @@ export class AgentRunController implements AgentRunHandle {
     this.runId = options.runId ?? createId("run");
     this.externalSignal = options.signal;
     this.timeoutMs = options.timeoutMs;
+    this.context = options.context;
+    this.provider = options.provider;
   }
 
   state(): AgentState {
@@ -244,6 +264,11 @@ export class AgentRunController implements AgentRunHandle {
 
       const runOptions: AgentRunOptions = { signal };
       if (this.timeoutMs !== undefined) runOptions.timeoutMs = this.timeoutMs;
+      if (this.provider !== undefined) runOptions.provider = this.provider;
+      if (this.context !== undefined) {
+        // The controller owns the canonical runId and cancellation signal for the run.
+        runOptions.context = { ...this.context, runId: this.runId, signal };
+      }
 
       let runPromise: Promise<AgentResponse>;
       try {
@@ -284,4 +309,321 @@ export function createAgentRun(
   options: AgentRunCreateOptions = {},
 ): AgentRunController {
   return new AgentRunController(adapter, request, options);
+}
+
+// ---------------------------------------------------------------------------
+// Wave 02-B: agent registry, tool permissions and runtime service
+// ---------------------------------------------------------------------------
+
+/** Agent ids are dot-separated lowercase segments, e.g. "planner" or "agent.echo". */
+export const AGENT_ID_PATTERN = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*$/;
+
+const NOOP_LOGGER: Logger = {
+  level: "fatal",
+  child(): Logger {
+    return NOOP_LOGGER;
+  },
+  trace() {},
+  debug() {},
+  info() {},
+  warn() {},
+  error() {},
+  fatal() {},
+};
+
+export interface AgentFactoryRegistrationOptions {
+  /** When true, an existing factory with the same agent id is replaced instead of rejected. */
+  replace?: boolean;
+}
+
+export interface AgentRegistryDeps {
+  logger?: Logger;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Registers AgentFactory implementations and creates adapters from them.
+ *
+ * - Agent ids must match `AGENT_ID_PATTERN` (ValidationError otherwise).
+ * - Duplicate ids are rejected with ConflictError unless `{ replace: true }`.
+ * - `create()` validates the adapter descriptor id against the registered agent id and, when the
+ *   descriptor declares `contractVersion`, gates it through `assertDomainContractCompatible("agent", ...)`
+ *   (ContractError on mismatch). Descriptors without `contractVersion` stay valid (1.0.0 compatible).
+ * - An adapter rejected during create is disposed before the error propagates.
+ * - The registry tracks factories only; it does not own adapters created from them. `unregister`
+ *   removes the factory and does not dispose already-created adapters.
+ */
+export class AgentRegistry {
+  private readonly factories = new Map<string, AgentFactory>();
+  private readonly logger?: Logger;
+
+  constructor(deps: AgentRegistryDeps = {}) {
+    this.logger = deps.logger;
+  }
+
+  registerFactory(factory: AgentFactory, options: AgentFactoryRegistrationOptions = {}): void {
+    const id: unknown = factory?.agentId;
+    if (typeof id !== "string" || !AGENT_ID_PATTERN.test(id)) {
+      throw new ValidationError(`Invalid agent id "${String(id)}"`, { details: { agentId: id } });
+    }
+    if (typeof factory.create !== "function") {
+      throw new ValidationError(`Agent factory "${id}" must implement create()`, {
+        details: { agentId: id },
+      });
+    }
+    if (this.factories.has(id) && options.replace !== true) {
+      throw new ConflictError(`Agent "${id}" is already registered`, { details: { agentId: id } });
+    }
+    this.factories.set(id, factory);
+    this.logger?.info("agent factory registered", { agentId: id });
+  }
+
+  unregister(agentId: string): boolean {
+    const removed = this.factories.delete(agentId);
+    if (removed) this.logger?.info("agent factory unregistered", { agentId });
+    return removed;
+  }
+
+  has(agentId: string): boolean {
+    return this.factories.has(agentId);
+  }
+
+  get(agentId: string): AgentFactory | undefined {
+    return this.factories.get(agentId);
+  }
+
+  list(): string[] {
+    return [...this.factories.keys()];
+  }
+
+  async create(
+    agentId: string,
+    config: Record<string, unknown> = {},
+    context: Partial<AgentContext> = {},
+  ): Promise<AgentAdapter> {
+    const factory = this.factories.get(agentId);
+    if (factory === undefined) {
+      throw new NotFoundError(`Agent "${agentId}" is not registered`, { details: { agentId } });
+    }
+    const baseLogger = context.logger ?? this.logger ?? NOOP_LOGGER;
+    const agentContext: AgentContext = {
+      agentId,
+      logger: baseLogger.child({ agentId }, agentId),
+      ...(context.provider !== undefined ? { provider: context.provider } : {}),
+    };
+
+    let adapter: AgentAdapter;
+    try {
+      adapter = await factory.create(config, agentContext);
+    } catch (error) {
+      throw new AgentError(`Agent "${agentId}" failed to initialize: ${describeError(error)}`, {
+        cause: error,
+        details: { agentId, category: "agent-failed" },
+      });
+    }
+
+    try {
+      this.validateAdapter(agentId, adapter);
+      const descriptor = adapter.descriptor;
+      if (descriptor.contractVersion !== undefined) {
+        assertDomainContractCompatible("agent", descriptor.contractVersion);
+      }
+    } catch (error) {
+      await this.disposeRejectedAdapter(agentId, adapter);
+      throw error;
+    }
+
+    this.logger?.info("agent created", {
+      agentId,
+      agentVersion: adapter.descriptor.version,
+      capabilities: adapter.descriptor.capabilities.map((capability) => capability.id),
+    });
+    return adapter;
+  }
+
+  private validateAdapter(agentId: string, adapter: AgentAdapter | undefined): void {
+    if (adapter === undefined || adapter === null || typeof adapter !== "object") {
+      throw new AgentError(`Agent "${agentId}" factory returned no adapter`, {
+        details: { agentId, category: "agent-failed" },
+      });
+    }
+    const descriptor: AgentDescriptor | undefined = adapter.descriptor;
+    if (descriptor === undefined || descriptor === null || typeof descriptor !== "object") {
+      throw new AgentError(`Agent "${agentId}" adapter is missing a descriptor`, {
+        details: { agentId, category: "agent-failed" },
+      });
+    }
+    if (descriptor.id !== agentId) {
+      throw new AgentError(`Agent factory "${agentId}" returned an adapter for "${String(descriptor.id)}"`, {
+        details: { agentId, adapterId: descriptor.id, category: "agent-failed" },
+      });
+    }
+    if (typeof adapter.run !== "function") {
+      throw new AgentError(`Agent "${agentId}" adapter must implement run()`, {
+        details: { agentId, category: "agent-failed" },
+      });
+    }
+    if (typeof descriptor.name !== "string" || descriptor.name.trim().length === 0) {
+      throw new AgentError(`Agent "${agentId}" adapter must declare a name`, {
+        details: { agentId, category: "agent-failed" },
+      });
+    }
+    if (typeof descriptor.version !== "string" || descriptor.version.trim().length === 0) {
+      throw new AgentError(`Agent "${agentId}" adapter must declare a version`, {
+        details: { agentId, category: "agent-failed" },
+      });
+    }
+    if (!Array.isArray(descriptor.capabilities)) {
+      throw new AgentError(`Agent "${agentId}" adapter must declare capabilities`, {
+        details: { agentId, category: "agent-failed" },
+      });
+    }
+  }
+
+  private async disposeRejectedAdapter(agentId: string, adapter: AgentAdapter | undefined): Promise<void> {
+    if (adapter === undefined || adapter === null || typeof adapter !== "object") return;
+    try {
+      await adapter.dispose?.();
+    } catch (error) {
+      this.logger?.warn("agent adapter dispose failed after rejected create", {
+        agentId,
+        error: describeError(error),
+      });
+    }
+  }
+}
+
+/**
+ * Evaluates a tool spec permission: `allow -> allowed`, `deny -> denied`, `ask -> needs-approval`.
+ * Unknown permissions throw ValidationError.
+ */
+export function evaluateToolPermission(spec: AgentToolSpec): AgentToolDecision {
+  const permission: unknown = spec?.permission;
+  if (typeof permission === "string" && (ToolPermissions as readonly string[]).includes(permission)) {
+    if (permission === "allow") return "allowed";
+    if (permission === "deny") return "denied";
+    return "needs-approval";
+  }
+  throw new ValidationError(`Unknown tool permission "${String(permission)}"`, {
+    details: { tool: spec?.name, permission },
+  });
+}
+
+/** Default policy: maps `AgentToolSpec.permission` directly through `evaluateToolPermission`. */
+export const DefaultAgentToolPolicy: AgentToolPolicy = {
+  evaluate: evaluateToolPermission,
+};
+
+/**
+ * Throws AgentError (category `tool-denied`, details `{ tool, decision }`) unless the tool
+ * decision is `allowed`. `needs-approval` is never auto-executed: callers must resolve an
+ * approval to an explicit `allow` before starting a run.
+ */
+export function assertToolAllowed(spec: AgentToolSpec): void {
+  const decision = evaluateToolPermission(spec);
+  if (decision !== "allowed") {
+    throw new AgentError(`Tool "${spec.name}" is not allowed (${decision})`, {
+      details: { category: "tool-denied", tool: spec.name, decision },
+    });
+  }
+}
+
+export interface AgentRuntimeOptions {
+  registry: AgentRegistry;
+  /** Optional structural provider port handed to adapters through AgentRunOptions.provider. */
+  provider?: AgentProviderPort;
+  logger?: Logger;
+  /** Reserved for future agent run event emission; accepted and held, not emitted yet. */
+  events?: EventPublisher;
+}
+
+export interface AgentRuntimeRunOptions {
+  sessionId?: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  /** Base execution context merged into the generated context (runId/signal are runtime-owned). */
+  context?: Partial<AgentExecutionContext>;
+}
+
+function validateTaskTask(task: AgentTaskInput): AgentToolSpec[] {
+  if (!isRecord(task)) {
+    throw new ValidationError("Agent task must be an object", { details: { task } });
+  }
+  if (typeof task.task !== "string" || task.task.trim().length === 0) {
+    throw new ValidationError("Agent task must have a non-empty task string", { details: { task: task.task } });
+  }
+  const tools: unknown = task.tools ?? [];
+  if (!Array.isArray(tools)) {
+    throw new ValidationError("Agent task tools must be an array", { details: { tools } });
+  }
+  const normalized: AgentToolSpec[] = [];
+  for (const spec of tools) {
+    if (!isRecord(spec) || typeof spec.name !== "string" || spec.name.trim().length === 0) {
+      throw new ValidationError("Agent tool spec must have a non-empty name", {
+        details: { tool: isRecord(spec) ? spec.name : spec },
+      });
+    }
+    assertToolAllowed(spec as unknown as AgentToolSpec);
+    normalized.push({ ...(spec as unknown as AgentToolSpec) });
+  }
+  return normalized;
+}
+
+/**
+ * Runtime service that composes AgentRegistry, tool permission checks and createAgentRun.
+ *
+ * `run()` is async because AgentFactory.create may be async: it validates the task and every
+ * tool spec (denied or needs-approval tools reject with AgentError category `tool-denied` before
+ * any adapter is created), creates the adapter, and returns an AgentRunHandle with the unchanged
+ * cancel/timeout/failure semantics of createAgentRun. The provider port is only passed through as
+ * a capability; AgentRuntime never creates, owns or disposes providers.
+ */
+export class AgentRuntime {
+  private readonly registry: AgentRegistry;
+  private readonly provider?: AgentProviderPort;
+  private readonly logger?: Logger;
+  private readonly events?: EventPublisher;
+
+  constructor(options: AgentRuntimeOptions) {
+    this.registry = options.registry;
+    this.provider = options.provider;
+    this.logger = options.logger;
+    this.events = options.events;
+  }
+
+  async run(agentId: string, task: AgentTaskInput, options: AgentRuntimeRunOptions = {}): Promise<AgentRunHandle> {
+    const tools = validateTaskTask(task);
+    const runId = createId("run");
+    const sessionId = options.sessionId ?? options.context?.sessionId;
+    const signal = options.signal ?? new AbortController().signal;
+    const context: AgentExecutionContext = {
+      ...(options.context ?? {}),
+      runId,
+      agentId,
+      signal,
+    };
+    if (sessionId !== undefined) context.sessionId = sessionId;
+    const services: Record<string, unknown> = { ...(options.context?.services ?? {}) };
+    if (this.provider !== undefined) services.provider = this.provider;
+    if (Object.keys(services).length > 0) context.services = services;
+
+    const request: AgentRequest = { input: task.task, options: { tools } };
+    if (sessionId !== undefined) request.sessionId = sessionId;
+    if (task.variables !== undefined) request.variables = task.variables;
+
+    const adapter = await this.registry.create(
+      agentId,
+      {},
+      this.logger !== undefined ? { logger: this.logger } : {},
+    );
+
+    const runOptions: AgentRunCreateOptions = { runId, context };
+    if (this.provider !== undefined) runOptions.provider = this.provider;
+    if (options.signal !== undefined) runOptions.signal = options.signal;
+    if (options.timeoutMs !== undefined) runOptions.timeoutMs = options.timeoutMs;
+    return createAgentRun(adapter, request, runOptions);
+  }
 }
