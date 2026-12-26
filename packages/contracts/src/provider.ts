@@ -1,4 +1,5 @@
 import type { ReadonlyConfig } from "./config.js";
+import type { SerializedNexusError } from "./errors.js";
 import type { EventPublisher } from "./events.js";
 import type { Logger } from "./logger.js";
 import type { SemVer } from "./version.js";
@@ -198,3 +199,59 @@ export interface ProviderInvokeOptions {
   timeoutMs?: number;
   metadata?: Record<string, unknown>;
 }
+
+/**
+ * Provider request runtime event names (additive, Wave 02-D).
+ * Emitted by `ProviderRuntime` through an optional `EventPublisher`; the event envelope
+ * carries `correlationId` read from `ProviderInvokeOptions.metadata` when present.
+ */
+export const ProviderEventTypes = {
+  RequestStarted: "nexus.provider.request.started",
+  RequestCompleted: "nexus.provider.request.completed",
+  RequestFailed: "nexus.provider.request.failed",
+} as const;
+
+export type ProviderEventType = (typeof ProviderEventTypes)[keyof typeof ProviderEventTypes];
+
+/** Provider dispatch method reported on request event payloads. */
+export type ProviderRequestMethod = "invoke" | "stream";
+
+/** Terminal outcome reported on completed/failed provider request payloads. */
+export type ProviderRequestOutcome = "success" | "error";
+
+/** Shared fields of every `nexus.provider.request.*` payload. */
+export interface ProviderRequestEventBase {
+  providerId: string;
+  modelId: string;
+  /** Runtime-generated id shared by the started and terminal event of one dispatch. */
+  requestId: string;
+  method: ProviderRequestMethod;
+  startedAt: string;
+  correlationId?: string;
+  runId?: string;
+}
+
+/** Payload of `nexus.provider.request.started`. */
+export interface ProviderRequestStartedEventPayload extends ProviderRequestEventBase {
+  outcome?: undefined;
+}
+
+/** Payload of `nexus.provider.request.completed`. */
+export interface ProviderRequestCompletedEventPayload extends ProviderRequestEventBase {
+  durationMs: number;
+  outcome: "success";
+}
+
+/** Payload of `nexus.provider.request.failed`. */
+export interface ProviderRequestFailedEventPayload extends ProviderRequestEventBase {
+  durationMs: number;
+  outcome: "error";
+  category?: ProviderErrorCategory;
+  error: SerializedNexusError;
+}
+
+/** Union of every `nexus.provider.request.*` payload. */
+export type ProviderRequestEventPayload =
+  | ProviderRequestStartedEventPayload
+  | ProviderRequestCompletedEventPayload
+  | ProviderRequestFailedEventPayload;

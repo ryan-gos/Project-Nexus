@@ -1,9 +1,13 @@
 import { performance } from "node:perf_hooks";
 import {
+  createId,
   ProviderError,
   ProviderErrorCategories,
+  ProviderEventTypes,
   ProviderMessageRoles,
   type DiagnosticSink,
+  type EventOptions,
+  type EventPublisher,
   type Logger,
   type MetricsRecorder,
   type ModelMetadata,
@@ -11,8 +15,14 @@ import {
   type NexusModule,
   type ProviderAdapter,
   type ProviderErrorCategory,
+  type ProviderEventType,
   type ProviderInvokeOptions,
   type ProviderRequest,
+  type ProviderRequestCompletedEventPayload,
+  type ProviderRequestEventBase,
+  type ProviderRequestEventPayload,
+  type ProviderRequestFailedEventPayload,
+  type ProviderRequestStartedEventPayload,
   type ProviderResponse,
   type ProviderStreamEvent,
 } from "@nexus/contracts";
@@ -545,6 +555,12 @@ export interface ProviderRuntimeOptions {
   logger?: Logger;
   diagnostics?: DiagnosticSink;
   metrics?: MetricsRecorder;
+  /**
+   * Optional event publisher (structural: kernel.events / EventBus). When provided, invoke()
+   * and stream() emit `nexus.provider.request.started` and one terminal
+   * completed/failed event. Emission is best-effort; publisher failures never affect dispatch.
+   */
+  events?: EventPublisher;
 }
 
 /** Structural guard: a usable registry must expose has(), list() and create() functions. */
@@ -598,6 +614,7 @@ export class ProviderRuntime {
   private readonly logger: Logger;
   private readonly diagnostics?: DiagnosticSink;
   private readonly metrics?: MetricsRecorder;
+  private readonly events?: EventPublisher;
   private readonly adapters = new Map<string, ProviderAdapter>();
   private readonly modelCatalog = new Map<string, ModelMetadata[]>();
 
@@ -612,6 +629,7 @@ export class ProviderRuntime {
     this.logger = options.logger ?? noopLogger;
     this.diagnostics = options.diagnostics;
     this.metrics = options.metrics;
+    this.events = options.events;
   }
 
   // ----- Model catalog / discovery -----
@@ -827,19 +845,34 @@ export class ProviderRuntime {
     this.requireCapability(adapter, providerId, "invoke");
     this.assertModelListed(providerId, modelId);
 
-    const startedAt = performance.now();
+    const requestId = createId("req");
+    const startedAt = new Date().toISOString();
+    const correlation = this.correlationFrom(options);
+    const base = { providerId, modelId, requestId, method: "invoke" as const, startedAt, ...correlation };
+    const startedPerf = performance.now();
+    await this.emitRequestEvent(
+      ProviderEventTypes.RequestStarted,
+      { ...base } satisfies ProviderRequestStartedEventPayload,
+      correlation.correlationId,
+    );
     try {
       const response = await invokeProvider(adapter, request, options);
-      this.observeDuration("nexus.provider.invoke.duration", startedAt, providerId, modelId, "success");
+      this.observeDuration("nexus.provider.invoke.duration", startedPerf, providerId, modelId, "success");
       this.logger.info("provider invoke completed", { providerId, modelId });
+      await this.emitRequestEvent(
+        ProviderEventTypes.RequestCompleted,
+        { ...base, durationMs: performance.now() - startedPerf, outcome: "success" } satisfies ProviderRequestCompletedEventPayload,
+        correlation.correlationId,
+      );
       return response;
     } catch (error) {
       const failure =
         error instanceof ProviderError
           ? error
           : toProviderFailure(error, { method: "invoke", providerId, modelId });
-      this.observeDuration("nexus.provider.invoke.duration", startedAt, providerId, modelId, "error");
+      this.observeDuration("nexus.provider.invoke.duration", startedPerf, providerId, modelId, "error");
       this.captureFailure(providerId, modelId, "invoke", failure);
+      await this.emitRequestFailure(base, correlation.correlationId, failure, performance.now() - startedPerf);
       throw failure;
     }
   }
@@ -856,22 +889,81 @@ export class ProviderRuntime {
     this.requireCapability(adapter, providerId, "stream");
     this.assertModelListed(providerId, modelId);
 
-    const startedAt = performance.now();
+    const requestId = createId("req");
+    const startedAt = new Date().toISOString();
+    const correlation = this.correlationFrom(options);
+    const base = { providerId, modelId, requestId, method: "stream" as const, startedAt, ...correlation };
+    const startedPerf = performance.now();
+    await this.emitRequestEvent(
+      ProviderEventTypes.RequestStarted,
+      { ...base } satisfies ProviderRequestStartedEventPayload,
+      correlation.correlationId,
+    );
     try {
       for await (const event of collectProviderStream(adapter, request, options)) {
         yield event;
       }
-      this.observeDuration("nexus.provider.stream.duration", startedAt, providerId, modelId, "success");
+      this.observeDuration("nexus.provider.stream.duration", startedPerf, providerId, modelId, "success");
       this.logger.info("provider stream completed", { providerId, modelId });
+      await this.emitRequestEvent(
+        ProviderEventTypes.RequestCompleted,
+        { ...base, durationMs: performance.now() - startedPerf, outcome: "success" } satisfies ProviderRequestCompletedEventPayload,
+        correlation.correlationId,
+      );
     } catch (error) {
       const failure =
         error instanceof ProviderError
           ? error
           : toProviderFailure(error, { method: "stream", providerId, modelId });
-      this.observeDuration("nexus.provider.stream.duration", startedAt, providerId, modelId, "error");
+      this.observeDuration("nexus.provider.stream.duration", startedPerf, providerId, modelId, "error");
       this.captureFailure(providerId, modelId, "stream", failure);
+      await this.emitRequestFailure(base, correlation.correlationId, failure, performance.now() - startedPerf);
       throw failure;
     }
+  }
+
+  /** Reads correlationId/runId from ProviderInvokeOptions.metadata when present. */
+  private correlationFrom(options: ProviderInvokeOptions): { correlationId?: string; runId?: string } {
+    const metadata = options.metadata;
+    if (!isRecord(metadata)) return {};
+    const result: { correlationId?: string; runId?: string } = {};
+    if (isNonEmptyString(metadata.correlationId)) result.correlationId = metadata.correlationId;
+    if (isNonEmptyString(metadata.runId)) result.runId = metadata.runId;
+    return result;
+  }
+
+  /** Best-effort event emission: a rejecting/throwing publisher never affects dispatch. */
+  private async emitRequestEvent(
+    type: ProviderEventType,
+    payload: ProviderRequestEventPayload,
+    correlationId?: string,
+  ): Promise<void> {
+    const events = this.events;
+    if (events === undefined) return;
+    const eventOptions: EventOptions = {};
+    if (correlationId !== undefined) eventOptions.correlationId = correlationId;
+    try {
+      await events.emit(type, payload, eventOptions);
+    } catch {
+      // Event delivery is best-effort; listener failures must not change provider outcomes.
+    }
+  }
+
+  private async emitRequestFailure(
+    base: ProviderRequestEventBase,
+    correlationId: string | undefined,
+    failure: ProviderError,
+    durationMs: number,
+  ): Promise<void> {
+    const category = failure.details?.category;
+    const payload: ProviderRequestFailedEventPayload = {
+      ...base,
+      durationMs,
+      outcome: "error",
+      error: failure.toJSON(),
+    };
+    if (isProviderErrorCategory(category)) payload.category = category;
+    await this.emitRequestEvent(ProviderEventTypes.RequestFailed, payload, correlationId);
   }
 
   private requireAdapter(providerId: string, method: "invoke" | "stream"): ProviderAdapter {

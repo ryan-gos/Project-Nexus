@@ -12,3 +12,4 @@ export * from "./composition.js";
 export * from "./session-composition.js";
 export * from "./agent-runtime.js";
 export * from "./session-runtime.js";
+export * from "./agent-session-bridge.js";

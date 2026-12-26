@@ -164,3 +164,48 @@ export const AgentEventTypes = {
 } as const;
 
 export type AgentEventType = (typeof AgentEventTypes)[keyof typeof AgentEventTypes];
+
+/** Shared fields of every `nexus.agent.run.*` payload (additive, Wave 02-D). */
+export interface AgentRunEventBase {
+  runId: string;
+  agentId: string;
+  sessionId?: string;
+  startedAt: string;
+  correlationId?: string;
+}
+
+/** Payload of `nexus.agent.run.started`. */
+export interface AgentRunStartedEventPayload extends AgentRunEventBase {
+  outcome?: undefined;
+}
+
+/** Payload of `nexus.agent.run.succeeded`. */
+export interface AgentRunSucceededEventPayload extends AgentRunEventBase {
+  durationMs: number;
+  outcome: "succeeded";
+  finishReason?: FinishReason;
+}
+
+/** Payload of `nexus.agent.run.failed`. */
+export interface AgentRunFailedEventPayload extends AgentRunEventBase {
+  durationMs: number;
+  outcome: "failed";
+  category?: string;
+  message?: string;
+}
+
+/** Payload of `nexus.agent.run.cancelled`. */
+export interface AgentRunCancelledEventPayload extends AgentRunEventBase {
+  durationMs: number;
+  outcome: "cancelled";
+  category?: "cancelled" | "timeout";
+  reason?: string;
+  message?: string;
+}
+
+/** Union of every `nexus.agent.run.*` payload (additive, Wave 02-D). */
+export type AgentRunEventPayload =
+  | AgentRunStartedEventPayload
+  | AgentRunSucceededEventPayload
+  | AgentRunFailedEventPayload
+  | AgentRunCancelledEventPayload;
