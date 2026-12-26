@@ -25,6 +25,7 @@ ADRs record accepted architecture decisions for Project Nexus. The Wave 01 basel
 | ADR-015 | Session runtime contract foundation | — (Wave 02-A) | Accepted |
 | ADR-016 | Provider runtime service (model catalog, adapter lifecycle, dispatch) | — (Wave 02-B) | Accepted |
 | ADR-017 | Agent runtime service, tool permissions and provider port | — (Wave 02-B) | Accepted |
+| ADR-018 | SQLite session store (0002_sessions, checkpoints, resume) | — (Wave 02-C) | Accepted |
 
 Rules:
 

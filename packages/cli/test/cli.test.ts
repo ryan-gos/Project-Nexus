@@ -86,14 +86,14 @@ describe("nexus cli", () => {
       assert.equal(await runCli(["migrate", "--db", databasePath], first.io), 0);
       const firstReport = JSON.parse(first.out.join("\n"));
       assert.equal(firstReport.ok, true);
-      assert.deepEqual(firstReport.applied, ["0001_baseline"]);
+      assert.deepEqual(firstReport.applied, ["0001_baseline", "0002_sessions"]);
       assert.deepEqual(firstReport.pending, []);
 
       const second = captureIo();
       assert.equal(await runCli(["migrate", "--db", databasePath], second.io), 0);
       const secondReport = JSON.parse(second.out.join("\n"));
       assert.deepEqual(secondReport.applied, []);
-      assert.deepEqual(secondReport.skipped, ["0001_baseline"]);
+      assert.deepEqual(secondReport.skipped, ["0001_baseline", "0002_sessions"]);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
