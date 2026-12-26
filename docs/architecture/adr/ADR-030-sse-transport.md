@@ -72,7 +72,8 @@ ignores comment lines (starting with `:`) and unknown SSE field names, strips at
 one leading space after `:`, and joins multiple `data:` lines with LF per the SSE
 specification. It throws `ValidationError` with structured `details` for:
 
-- missing `id` or a non-numeric `id` (`details.field: "id"`, `reason` `missing`/`invalid`/`out-of-range`);
+- missing `id` or a non-numeric `id` (`details.field: "id"`, `reason` `missing` | `invalid`);
+  A correction: the encoder/decoder never emits an `out-of-range` reason (Wave 04 integration).
 - missing or unknown `event` (`field: "event"`, `reason: "missing"` | `"unknown"`);
 - missing `data`, invalid JSON, or a payload that is not a JSON object
   (`field: "data"`, `reason: "missing"` | `"invalid-json"` | `"invalid-payload"`, with
