@@ -223,7 +223,21 @@ const CORE_INDEX_REEXPORTS = [
   "agent-runtime",
   "session-runtime",
   "agent-session-bridge",
+  "agent-runner",
 ] as const;
+
+// Additive Wave 02-E modules approved on top of the baseline + Wave 02-D set.
+const WAVE_02E_NEW_FILES: Record<string, readonly string[]> = {
+  "packages/core/src/agent-runner.ts": [
+    "AgentRunner",
+    "AgentRunnerOptions",
+    "AgentRunInput",
+    "AgentRunnerRunOptions",
+    "AgentRunResult",
+    "AgentRunStatus",
+  ],
+  "packages/cli/src/providers/echo-provider.ts": ["echoProviderDescriptor", "createEchoProviderFactory"],
+};
 
 const CONTRACTS_INDEX_REEXPORTS = [
   "version",
@@ -291,8 +305,8 @@ describe("Wave 02-D additive-only public API vs Wave 02-C baseline (2f9acf7)", (
     }
   });
 
-  it("adds exactly the two new core modules and their expected exports", async () => {
-    for (const [file, expected] of Object.entries(WAVE_02D_NEW_FILES)) {
+  it("adds exactly the approved Wave 02-D and Wave 02-E modules with their expected exports", async () => {
+    for (const [file, expected] of Object.entries({ ...WAVE_02D_NEW_FILES, ...WAVE_02E_NEW_FILES })) {
       const current = collectExportNames(await readSource(file));
       assert.deepEqual([...current].sort(), [...expected].sort(), file + " exports");
     }
@@ -302,8 +316,12 @@ describe("Wave 02-D additive-only public API vs Wave 02-C baseline (2f9acf7)", (
       await collectTs(join(repoRoot, "packages", pkg, "src"), currentFiles);
     }
     const relativeFiles = currentFiles.map((file) => toPosix(relative(repoRoot, file))).sort();
-    const expectedFiles = [...Object.keys(WAVE_02C_BASELINE_EXPORTS), ...Object.keys(WAVE_02D_NEW_FILES)].sort();
-    assert.deepEqual(relativeFiles, expectedFiles, "packages/*/src file set vs baseline + Wave 02-D additions");
+    const expectedFiles = [
+      ...Object.keys(WAVE_02C_BASELINE_EXPORTS),
+      ...Object.keys(WAVE_02D_NEW_FILES),
+      ...Object.keys(WAVE_02E_NEW_FILES),
+    ].sort();
+    assert.deepEqual(relativeFiles, expectedFiles, "packages/*/src file set vs baseline + Wave 02-D/02-E additions");
   });
 
   it("re-exports the new modules from @nexus/core and keeps the contracts/infrastructure index exports unchanged", async () => {
@@ -520,7 +538,7 @@ describe("Wave 02-D dependency direction and cycle guards", () => {
     };
     for (const file of graph.keys()) visit(file, []);
     assert.equal(visited.size, graph.size);
-    assert.equal(graph.size, 42, "40 baseline src files + 2 Wave 02-D modules");
+    assert.equal(graph.size, 44, "40 baseline src files + 2 Wave 02-D modules + 2 Wave 02-E modules");
   });
 });
 

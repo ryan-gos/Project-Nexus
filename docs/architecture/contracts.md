@@ -187,6 +187,11 @@ Records live under `files/`. Paths are relative to `files/`; absolute paths, NUL
 | Database / migrations | `packages/infrastructure/test/database-migrations.test.ts` |
 | Logging / diagnostics / metrics | `packages/infrastructure/test/logger.test.ts`, `diagnostics-metrics.test.ts` |
 | CLI surface | `packages/cli/test/cli.test.ts` |
+| Wave 02-E provider routing | `packages/core/test/provider-routing.test.ts` |
+| Wave 02-E reference echo provider | `packages/cli/test/echo-provider.test.ts` |
+| Wave 02-E CLI session commands | `packages/cli/test/session-commands.test.ts` |
+| Wave 02-E agent run orchestration | `packages/core/test/agent-runner.test.ts` |
+| Wave 02-E additive API / dependency / docs boundary checks | `tests/wave-02e-boundaries.test.ts` |
 
 ## 10. Changing a contract
 

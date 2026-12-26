@@ -31,6 +31,9 @@ ADRs record accepted architecture decisions for Project Nexus. The Wave 01 basel
 | ADR-021 | Session store kernel wiring (nexus.core.sessions) | — (Wave 02-D) | Accepted |
 | ADR-022 | Runtime domain events and AgentSessionBridge | — (Wave 02-D) | Accepted |
 | ADR-023 | SQLite concurrency hardening (busy timeout, retries, read snapshot) | — (Wave 02-D) | Accepted |
+| ADR-024 | Provider model routing and reference echo adapter | — (Wave 02-E) | Accepted |
+| ADR-025 | CLI session commands and doctor session check | — (Wave 02-E) | Accepted |
+| ADR-026 | Agent run orchestration (AgentRunner) | — (Wave 02-E) | Accepted |
 
 Rules:
 
