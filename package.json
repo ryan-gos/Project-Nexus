@@ -1,0 +1,29 @@
+{
+  "name": "project-nexus",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Project Nexus — modular runtime foundation (Wave 01)",
+  "type": "module",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "tsc -b packages/contracts packages/infrastructure packages/core packages/cli",
+    "clean": "node scripts/clean.mjs",
+    "typecheck": "tsc -p tsconfig.tests.json",
+    "lint": "node scripts/lint.mjs",
+    "format": "node scripts/format.mjs --write",
+    "format:check": "node scripts/format.mjs --check",
+    "test": "node scripts/test.mjs",
+    "verify": "npm run format:check && npm run lint && npm run build && npm run typecheck && npm test",
+    "nexus": "node packages/cli/dist/main.js"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "~5.9.3"
+  }
+}

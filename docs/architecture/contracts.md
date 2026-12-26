@@ -1,0 +1,140 @@
+# Contracts
+
+**Status:** Wave 01 baseline (v0.1)
+**Owner:** Architect
+**Source of truth:** `packages/contracts/src`
+
+## 1. Contract registry
+
+| Contract | Version | Source module | Scope |
+| --- | --- | --- | --- |
+| `core` | 1.0.0 | `version.ts`, `contract.ts` (`ContractRegistry`) | SemVer helpers, compatibility evaluation |
+| `events` | 1.0.0 | `events.ts` | Event envelope, patterns, core event types and payloads |
+| `config` | 1.0.0 | `config.ts` | `ReadonlyConfig`, `ConfigSnapshot`, `ConfigSectionDefinition`, validation results |
+| `module` | 1.0.0 | `module.ts` | `ModuleDescriptor`, `ModuleContext`, `NexusModule`, module states |
+| `provider` | 1.0.0 | `provider.ts` | Provider, capability, health and factory/adapter contracts |
+| `agent` | 1.0.0 | `agent.ts` | Agent descriptor, request/response, adapter/factory contracts |
+| `session` | 1.0.0 | `session.ts` | Session descriptor, message, store contract |
+| `workspace` | 1.0.0 | `contract.ts` + `packages/core/src/workspace.ts` | Workspace manifest (`1.0.0`) and file semantics |
+
+`ContractRegistry` holds the versions shipped by this build. `DefaultCompatibilityMatrix` lists their status (`supported`).
+
+## 2. Versioning rules
+
+- Semantic version `MAJOR.MINOR.PATCH` (`isSemVer`, `parseSemVer`, `compareSemVer`).
+- Compatibility rule (`isVersionCompatible` / `evaluateCompatibility`): major versions must match and the provided version must be >= the required version. Reasons: `ok`, `major-mismatch`, `consumer-ahead`, `invalid-version`.
+- `assertContractCompatible(contract, requiredVersion, providedVersion)` throws `ContractError` (`NEXUS_CONTRACT`) with structured details.
+- Adding optional fields, new events, new error codes or new optional capabilities is a **minor** change. Renaming/removing fields, changing payload semantics, tightening validation or removing events is a **major** change.
+- The contract version an adapter was built against is `ProviderDescriptor.contractVersion` for providers and `NexusEvent.contractVersion` for events. Core checks provider contract versions at creation time (`ProviderRegistry.create`) and module contract versions at registration (`NexusKernel.register`) against `CONTRACT_VERSION` (`1.0.0`).
+
+## 3. Error model
+
+All errors extend `NexusError` (`packages/contracts/src/errors.ts`) and carry a stable `code`, optional `details`, optional `moduleId`, `retryable`, and `cause`. `toNexusError(value, fallbackCode)` normalizes unknown thrown values; `toJSON()` produces `SerializedNexusError` used by logs, diagnostics and events.
+
+| Class | Code | Raised when |
+| --- | --- | --- |
+| `ValidationError` | `NEXUS_VALIDATION` | Input shape/value is invalid |
+| `NotFoundError` | `NEXUS_NOT_FOUND` | A requested module/workspace/provider/service/file does not exist |
+| `ConflictError` | `NEXUS_CONFLICT` | Duplicate module/service/provider/workspace/capability, duplicate create |
+| `LifecycleError` | `NEXUS_LIFECYCLE` | Invalid kernel/module state transition or phase guard |
+| `ConfigError` | `NEXUS_CONFIG` | Missing required key, invalid section, bad config file/version/migration |
+| `ModuleError` | `NEXUS_MODULE` | Missing dependency, module phase failure, invalid module registration |
+| `ProviderError` | `NEXUS_PROVIDER` | Provider factory failure, missing capability, adapter mismatch |
+| `WorkspaceError` | `NEXUS_WORKSPACE` | Invalid manifest, path escape, file I/O failure |
+| `DatabaseError` | `NEXUS_DATABASE` | Driver failure, closed connection, nested transaction |
+| `MigrationError` | `NEXUS_MIGRATION` | Invalid/duplicate migration, checksum mismatch, failing up/down |
+| `ContractError` | `NEXUS_CONTRACT` | Incompatible contract version, invalid contract definition |
+| `DependencyError` | `NEXUS_DEPENDENCY` | Reserved for dependency resolution failures |
+| — (base) | `NEXUS_UNKNOWN`, `NEXUS_EVENT`, `NEXUS_AGENT`, `NEXUS_SESSION` | Normalization fallback, event bus errors, reserved agent/session codes |
+
+Agent and session codes are reserved for later waves; their adapters should throw `NexusError` with those codes until dedicated subclasses are added (minor change).
+
+## 4. Events
+
+Envelope (`NexusEvent<T>`): `id` (UUID), `type`, `source`, `timestamp` (ISO 8601), `contractVersion` (`SemVer`), `payload`, optional `correlationId`, `causationId`.
+
+Patterns (`eventMatches`): exact (`a.b.c`), single-segment wildcard (`a.b.*`), prefix wildcard (`a.b.**`), any (`*`, `**`). `NexusEventMap` is the declaration-merging extension point for typed maps.
+
+Core events (`CoreEventTypes`):
+
+| Type | Payload | Emitted by |
+| --- | --- | --- |
+| `nexus.core.kernel.initializing` / `.initialized` | `KernelEventPayload` | kernel `initialize()` |
+| `nexus.core.kernel.starting` / `.started` | `KernelEventPayload` | kernel `start()` |
+| `nexus.core.kernel.stopping` / `.stopped` | `KernelEventPayload` | kernel `stop()` (stopping before modules, stopped after) |
+| `nexus.core.kernel.failed` | `KernelEventPayload` + `error` | init/start failure |
+| `nexus.core.module.registered` | `ModuleEventPayload` | kernel `register()` |
+| `nexus.core.module.initialized` | `ModuleEventPayload` + `durationMs` | after module `init` |
+| `nexus.core.module.started` | `ModuleEventPayload` + `durationMs` | after module `start` |
+| `nexus.core.module.stopping` | `ModuleEventPayload` + `phase: "stop"` | before module `stop` |
+| `nexus.core.module.stopped` | `ModuleEventPayload` | after module `stop`/`dispose` |
+| `nexus.core.module.failed` | `ModuleEventPayload` + `phase` + `error` | module phase failure |
+| `nexus.core.provider.registered` / `.created` | `ProviderEventPayload` | `ProviderRegistry` |
+| `nexus.core.workspace.created` / `.opened` | `WorkspaceEventPayload` | `WorkspaceService` |
+
+`ModuleEventPayload.phase` is `"init" | "start" | "stop" | "dispose"` (optional). Payload additions are minor changes.
+
+## 5. Module contract
+
+- `ModuleDescriptor`: `id`, `version`, optional `description`, `dependencies`, `provides`, `contractVersion`.
+- `ModuleContext`: `moduleId`, `logger`, `config`, `events`, `services`, `diagnostics`, `metrics`.
+- `NexusModule`: `descriptor` + optional `init`, `start`, `stop`, `dispose`.
+- States: `registered -> initializing -> initialized -> starting -> active -> stopping -> stopped`, plus `failed`. Failed modules can transition to `stopping`/`stopped` during shutdown.
+- Service keys use `nexus.<domain>.<name>`. Wave 01 reserves `nexus.core.*`: `kernel`, `config`, `events`, `diagnostics`, `metrics`, `modules`, `workspaces`, `providers`.
+
+## 6. Provider, agent and session contracts
+
+**Provider** (`provider.ts`): `ProviderDescriptor` (`id`, `name`, `version`, `contractVersion`, `capabilities`, optional `deprecated`), `ProviderFactory.create(config, context)`, `ProviderAdapter` (`descriptor`, optional `healthCheck`, `dispose`), `ProviderContext` (`providerId`, `logger`, `config`, `events`), `ProviderHealth` (`healthy | degraded | unavailable`), `CapabilityDescriptor` (`id`, `version`, optional `optional`). Capability ids are dot-separated domain names (e.g. `chat.completion`, `tools`, `embed`). Provider ids match `/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*$/`.
+
+**Agent** (`agent.ts`): `AgentDescriptor` (`id`, `name`, `version`, `capabilities`), `AgentRequest` (`input`, optional `sessionId`, `variables`, `options`), `AgentResponse` (`output`, `finishReason`, optional `sessionId`, `usage`, `metadata`), `AgentRunOptions` (`signal`, `timeoutMs`), `AgentFactory.create(config, context)`, `AgentAdapter.run(request, options)` and optional `dispose`. `FinishReason` = `stop | length | cancelled | content_filter | error | unknown`.
+
+**Session** (`session.ts`): `SessionDescriptor` (`id`, optional `title`/`agentId`/`providerId`, timestamps, `metadata`), `SessionMessage` (`id`, `sessionId`, `role`, `content`, `createdAt`, optional `metadata`), `SessionStore` (`create`, `get`, `list`, `appendMessage`, `messages`, `delete`). `SessionRole` = `system | user | assistant | tool`.
+
+## 7. Configuration contract
+
+- Flat dotted keys (`core.name`, `feature.limit`) in `ConfigSnapshot.values`; snapshot carries `schemaVersion`, `loadedAt`, `sources`.
+- Precedence: defaults < `ConfigStore` < environment.
+- `ConfigSectionDefinition<T>`: `key`, `version`, `validate(raw): { ok: true; value } | { ok: false; issues }`. `ConfigService.section()` caches by key, throws `ConfigError` with `details.issues` on failure, and refuses a second validation under a different section version.
+- Config store file: `{ "schemaVersion": "1.0.0", "values": { "<flat key>": <json value> } }` (`CONFIG_SCHEMA_VERSION`). Same-major migration chains are allowed via `ConfigMigration`; major mismatches require manual migration.
+- Environment mapping (`parseEnvConfig`): `<PREFIX><SEGMENT>[__<SEGMENT>...]` lowercased, `__` -> `.`; default prefix `NEXUS_`. Values parse as booleans, `null`, numbers, JSON objects/arrays, otherwise stay strings. Example: `NEXUS_CORE='{"name":"nexus","logLevel":"debug"}'` sets key `core`; `NEXUS_FEATURE__ENABLED=true` sets `feature.enabled`.
+- Core section `core` (`CORE_CONFIG_VERSION = "1.0.0"`): `{ name: string; logLevel: "trace" | "debug" | "info" | "warn" | "error" | "fatal" }`.
+
+## 8. Workspace contract
+
+`nexus.workspace.json`:
+
+```json
+{
+  "schemaVersion": "1.0.0",
+  "id": "uuid",
+  "name": "My Workspace",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "updatedAt": "2026-01-01T00:00:00.000Z",
+  "metadata": {}
+}
+```
+
+Records live under `files/`. Paths are relative to `files/`; absolute paths, NUL bytes and any path resolving outside `files/` are rejected with `WorkspaceError`. `Workspace` API: `readFile` (returns `null` when missing), `writeFile`, `removeFile` (returns boolean), `listFiles` (sorted POSIX paths), `updateManifest`, `readonly manifest/root/id/name/filesDirectory`. Supported manifest major: 1. Missing manifest -> `NotFoundError`; duplicate create -> `ConflictError`; corrupt/unsupported manifest -> `WorkspaceError`.
+
+## 9. Contract tests
+
+| Contract | Test file |
+| --- | --- |
+| Version helpers, compatibility | `packages/contracts/test/version.test.ts`, `contracts.test.ts` |
+| Error model | `packages/contracts/test/errors.test.ts` |
+| Event patterns | `packages/contracts/test/contracts.test.ts` |
+| Module lifecycle / registry | `packages/core/test/lifecycle.test.ts`, `module-registry.test.ts`, `kernel.test.ts` |
+| Events runtime | `packages/core/test/event-bus.test.ts`, event order in `kernel.test.ts` |
+| Config | `packages/core/test/config.test.ts`, `packages/infrastructure/test/config-store.test.ts` |
+| Workspace | `packages/core/test/workspace.test.ts` |
+| Provider / capability | `packages/core/test/provider-registry.test.ts` |
+| Database / migrations | `packages/infrastructure/test/database-migrations.test.ts` |
+| Logging / diagnostics / metrics | `packages/infrastructure/test/logger.test.ts`, `diagnostics-metrics.test.ts` |
+| CLI surface | `packages/cli/test/cli.test.ts` |
+
+## 10. Changing a contract
+
+1. Decide the version bump (minor vs major) per section 2.
+2. Update `packages/contracts/src` and `ContractRegistry` / `DefaultCompatibilityMatrix` if the version changed.
+3. Update this document (tables above) and `docs/architecture/forward-compatibility.md` when the compatibility matrix changes.
+4. Add or update contract tests; run `npm run verify`.

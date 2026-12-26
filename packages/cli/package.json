@@ -1,0 +1,26 @@
+{
+  "name": "@nexus/cli",
+  "version": "0.1.0",
+  "description": "Project Nexus — bootstrap command line interface",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "nexus": "./dist/main.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist"],
+  "scripts": {
+    "build": "tsc -b"
+  },
+  "dependencies": {
+    "@nexus/contracts": "*",
+    "@nexus/core": "*",
+    "@nexus/infrastructure": "*"
+  }
+}

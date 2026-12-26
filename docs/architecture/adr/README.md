@@ -1,0 +1,26 @@
+# Architecture Decision Records
+
+**Status:** Active
+**Owner:** Architect
+
+ADRs record accepted architecture decisions for Project Nexus. The Wave 01 baseline decisions in
+`docs/architecture/overview.md` (D1–D9) are captured here as individual records.
+
+| ADR | Title | Overview IDs | Status |
+| --- | --- | --- | --- |
+| ADR-001 | Contracts-first monorepo and one-way dependency direction | D3 | Accepted |
+| ADR-002 | Zero runtime dependencies, Node.js >= 24, ESM, erasable TypeScript | D1, D2 | Accepted |
+| ADR-003 | SQLite through `node:sqlite` behind the `Database` abstraction | D8 | Accepted |
+| ADR-004 | Versioned contracts and forward compatibility | D4 | Accepted |
+| ADR-005 | Unified `NexusError` error model | D6 | Accepted |
+| ADR-006 | Adapter abstractions for providers, agents and sessions | D7 | Accepted |
+| ADR-007 | Explicit kernel and module lifecycle | D5 | Accepted |
+| ADR-008 | Versioned configuration snapshot and precedence | D9 | Accepted |
+
+Rules:
+
+- Every ADR has Status / Date / Context / Decision / Consequences.
+- ADRs are immutable once accepted; change a decision with a new ADR that supersedes the old one
+  (set the old record's Status to `Superseded by ADR-NNN`).
+- A decision that changes package boundaries, dependencies, contracts or the lifecycle requires an
+  ADR in the same change (AGENTS.md hard rule 10).

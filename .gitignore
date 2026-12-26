@@ -1,0 +1,30 @@
+# Dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo
+coverage/
+
+# Local runtime data, databases and temp files
+.nexus/
+tmp/
+*.tmp
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.log
+
+# Local secrets and environment (never commit credentials)
+.env
+.env.*
+secrets/
+.credentials/
+*.pem
+*.key
+*.p12
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
