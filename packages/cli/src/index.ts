@@ -22,6 +22,11 @@ import {
 } from "@nexus/infrastructure";
 import { stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
+import {
+  runProductRunCommand,
+  runSessionCreateCommand,
+  runSessionDeleteCommand,
+} from "./product.js";
 
 export interface CliIo {
   out(line: string): void;
@@ -48,6 +53,8 @@ export const USAGE = [
   "  status [dir]             Show workspace manifest and files (default: .)",
   "  migrate [--db path]      Apply database migrations (default: ./nexus.db)",
   "  session <subcommand>     Manage persisted sessions (list, show, append, checkpoint, resume, archive, restore)",
+  "  session create/delete    Create or delete a persisted session",
+  '  run "<task>" [options]   Run an agent task and print the result (default agent: echo.agent)',
   "  doctor                   Check runtime prerequisites",
   "  help                     Show this help",
 ].join("\n");
@@ -63,6 +70,8 @@ const SESSION_USAGE = [
   "  resume <id> [--checkpoint id] [--from-sequence n] [--json] Resume a session from a cursor",
   "  archive <id> [--db path]                                   Archive a session",
   "  restore <id> [--db path]                                   Restore an archived session",
+  "  create [--title t] [--db path] [--json]                    Create a session and print its id",
+  "  delete <id> [--db path]                                    Delete a session",
   "",
   "Default database: --db, else NEXUS_DB, else ./nexus.db",
 ].join("\n");
@@ -475,6 +484,10 @@ async function runSessionCommand(args: string[], io: CliIo): Promise<number> {
       case "restore":
         await runSessionStatusTransition("restore", positionals, flags, json, io);
         return 0;
+      case "create":
+        return await runSessionCreateCommand(positionals, flags, json, io);
+      case "delete":
+        return await runSessionDeleteCommand(positionals, flags, json, io);
       default:
         io.err(`Unknown session command: ${subcommand}`);
         io.err(SESSION_USAGE);
@@ -598,6 +611,8 @@ export async function runCli(argv: string[], io: CliIo = defaultCliIo): Promise<
         return await runMigrate(flags, io);
       case "session":
         return await runSessionCommand(argv.slice(1), io);
+      case "run":
+        return await runProductRunCommand(positionals.slice(1), flags, io);
       case "doctor":
         return await runDoctor(flags, io);
       default:
