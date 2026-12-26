@@ -1,0 +1,803 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  CONTRACT_VERSION,
+  ProviderError,
+  type DiagnosticEntryInput,
+  type DiagnosticRecord,
+  type DiagnosticSink,
+  type LogFields,
+  type Logger,
+  type MetricLabels,
+  type MetricsRecorder,
+  type ModelMetadata,
+  type ProviderAdapter,
+  type ProviderContext,
+  type ProviderDescriptor,
+  type ProviderFactory,
+  type ProviderRequest,
+  type ProviderResponse,
+  type ProviderStreamEvent,
+} from "@nexus/contracts";
+import {
+  PROVIDER_RUNTIME_MODULE_ID,
+  PROVIDER_RUNTIME_SERVICE_KEY,
+  NexusKernel,
+  ProviderRuntime,
+  createProviderRuntimeModule,
+  type ProviderRuntimeOptions,
+  type ProviderRuntimeRegistry,
+} from "@nexus/core";
+import { createLogger } from "@nexus/infrastructure";
+
+function silentLogger(): Logger {
+  return createLogger({ level: "fatal", sinks: [() => undefined] });
+}
+
+interface LogCall {
+  level: "info" | "warn";
+  message: string;
+  fields?: LogFields;
+}
+
+class RecordingLogger implements Logger {
+  readonly level = "trace" as const;
+  readonly calls: LogCall[] = [];
+
+  child(): Logger {
+    return this;
+  }
+  trace() {}
+  debug() {}
+  info(message: string, fields?: LogFields): void {
+    this.calls.push({ level: "info", message, fields });
+  }
+  warn(message: string, fields?: LogFields): void {
+    this.calls.push({ level: "warn", message, fields });
+  }
+  error() {}
+  fatal() {}
+}
+
+interface Observation {
+  name: string;
+  value: number;
+  labels?: MetricLabels;
+}
+
+class RecordingMetrics implements MetricsRecorder {
+  readonly observations: Observation[] = [];
+  increment() {}
+  gauge() {}
+  observe(name: string, value: number, labels?: MetricLabels): void {
+    this.observations.push({ name, value, labels });
+  }
+}
+
+class RecordingDiagnostics implements DiagnosticSink {
+  readonly entries: DiagnosticEntryInput[] = [];
+  private sequence = 0;
+  record(entry: DiagnosticEntryInput): DiagnosticRecord {
+    this.sequence += 1;
+    this.entries.push(entry);
+    return { ...entry, id: "diag-" + String(this.sequence), timestamp: new Date().toISOString() };
+  }
+}
+
+class FakeRegistry implements ProviderRuntimeRegistry {
+  readonly factories = new Map<string, ProviderFactory>();
+  readonly createCalls: Array<{ providerId: string; config: Record<string, unknown>; context: ProviderContext }> = [];
+
+  register(factory: ProviderFactory): void {
+    this.factories.set(factory.providerId, factory);
+  }
+
+  has(providerId: string): boolean {
+    return this.factories.has(providerId);
+  }
+
+  list(): string[] {
+    return [...this.factories.keys()];
+  }
+
+  async create(providerId: string, config: Record<string, unknown> = {}): Promise<ProviderAdapter> {
+    const factory = this.factories.get(providerId);
+    if (factory === undefined) {
+      throw new ProviderError('Provider "' + providerId + '" is not registered', {
+        details: { category: "invalid-request", providerId },
+      });
+    }
+    const context = {
+      providerId,
+      logger: silentLogger(),
+      config: undefined,
+      events: undefined,
+    } as unknown as ProviderContext;
+    this.createCalls.push({ providerId, config, context });
+    return await factory.create(config, context);
+  }
+}
+
+const chatCapabilities: ProviderDescriptor["capabilities"] = [
+  { id: "chat.completion", version: "1.1.0" },
+  { id: "streaming", version: "1.0.0" },
+];
+
+function descriptor(overrides: Partial<ProviderDescriptor> = {}): ProviderDescriptor {
+  return {
+    id: "acme",
+    name: "Acme",
+    version: "1.0.0",
+    contractVersion: CONTRACT_VERSION,
+    capabilities: chatCapabilities,
+    ...overrides,
+  };
+}
+
+function baseRequest(providerId = "acme", modelId = "chat-large"): ProviderRequest {
+  return {
+    model: { providerId, modelId },
+    messages: [{ role: "user", content: "hello" }],
+  };
+}
+
+function model(providerId: string, modelId: string, extra: Partial<ModelMetadata> = {}): ModelMetadata {
+  return { providerId, modelId, ...extra };
+}
+
+function makeRuntime(options: Partial<ProviderRuntimeOptions> = {}): {
+  runtime: ProviderRuntime;
+  registry: FakeRegistry;
+} {
+  const registry = options.registry instanceof FakeRegistry ? options.registry : new FakeRegistry();
+  const runtime = new ProviderRuntime({ ...options, registry });
+  return { runtime, registry };
+}
+
+function isProviderError(category: string): (error: unknown) => boolean {
+  return (error: unknown) => {
+    assert.ok(error instanceof ProviderError, "expected ProviderError");
+    assert.equal(error.code, "NEXUS_PROVIDER");
+    assert.equal(error.details?.category, category);
+    return true;
+  };
+}
+
+describe("ProviderRuntime model catalog", () => {
+  it("refreshes, validates, dedupes and caches models from adapter.listModels", async () => {
+    let current: unknown[] = [
+      model("acme", "chat-small", { displayName: "Small" }),
+      model("acme", "chat-large", { displayName: "Large", contextWindow: 128000 }),
+      model("acme", "chat-large", { displayName: "Duplicate" }),
+      model("other", "chat-large"),
+      { providerId: "acme", modelId: "   " },
+      42,
+      null,
+    ];
+    const { runtime, registry } = makeRuntime();
+    registry.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          async listModels() {
+            return current as unknown as readonly ModelMetadata[];
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("acme");
+
+    const refreshed = await runtime.refreshModels("acme");
+    assert.deepEqual(refreshed, [
+      model("acme", "chat-small", { displayName: "Small" }),
+      model("acme", "chat-large", { displayName: "Large", contextWindow: 128000 }),
+    ]);
+    assert.deepEqual(runtime.listModels("acme"), refreshed);
+    assert.deepEqual(runtime.modelsForProvider("acme"), refreshed);
+    assert.deepEqual(runtime.listModels(), refreshed);
+    assert.deepEqual(runtime.listModels("unknown"), []);
+
+    // Returned entries are copies: mutating them must not alter the cache.
+    const listed = runtime.listModels("acme");
+    listed[0] = model("acme", "tampered");
+    (listed as ModelMetadata[])[1] = model("acme", "tampered");
+    assert.equal(runtime.listModels("acme")[0]?.modelId, "chat-small");
+    assert.equal(runtime.listModels("acme")[1]?.modelId, "chat-large");
+
+    // A second refresh replaces the cache with the new adapter listing.
+    current = [model("acme", "chat-mini")];
+    assert.deepEqual(await runtime.refreshModels(), [model("acme", "chat-mini")]);
+    assert.deepEqual(runtime.listModels("acme"), [model("acme", "chat-mini")]);
+  });
+
+  it("requires a created adapter for a targeted refresh and handles adapters without listModels", async () => {
+    const { runtime, registry } = makeRuntime();
+    registry.register({
+      providerId: "acme",
+      create() {
+        return { descriptor: descriptor() };
+      },
+    });
+
+    await assert.rejects(
+      () => runtime.refreshModels("acme"),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "invalid-request");
+        assert.match(error.message, /createAdapter\("acme"\)/);
+        return true;
+      },
+    );
+
+    await runtime.createAdapter("acme");
+    assert.deepEqual(await runtime.refreshModels("acme"), []);
+    assert.deepEqual(runtime.listModels("acme"), []);
+    assert.deepEqual(runtime.listModels(), []);
+  });
+
+  it("maps listModels failures to ProviderError and captures diagnostics", async () => {
+    const cause = new Error("catalog endpoint down");
+    const diagnostics = new RecordingDiagnostics();
+    const { runtime, registry } = makeRuntime({ diagnostics });
+    registry.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          async listModels() {
+            throw cause;
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("acme");
+
+    await assert.rejects(
+      () => runtime.refreshModels("acme"),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "provider-failed");
+        assert.equal(error.cause, cause);
+        assert.match(error.message, /catalog endpoint down/);
+        return true;
+      },
+    );
+    assert.equal(diagnostics.entries.length, 1);
+    assert.equal(diagnostics.entries[0]?.code, "NEXUS_PROVIDER");
+    assert.equal((diagnostics.entries[0]?.context as { method?: string }).method, "listModels");
+  });
+
+  it("resolves and requires cached models with a clear invalid-request error", async () => {
+    const { runtime, registry } = makeRuntime();
+    registry.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          async listModels() {
+            return [model("acme", "chat-large", { contextWindow: 128000 })];
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("acme");
+    await runtime.refreshModels("acme");
+
+    const resolved = runtime.resolveModel({ providerId: "acme", modelId: "chat-large", variant: "fast" });
+    assert.equal(resolved?.contextWindow, 128000);
+    assert.equal(runtime.resolveModel({ providerId: "acme", modelId: "missing" }), undefined);
+    assert.equal(runtime.resolveModel({ providerId: "nope", modelId: "chat-large" }), undefined);
+
+    assert.equal(runtime.requireModel({ providerId: "acme", modelId: "chat-large" }).modelId, "chat-large");
+    assert.throws(
+      () => runtime.requireModel({ providerId: "acme", modelId: "missing" }),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "invalid-request");
+        assert.equal(error.details?.providerId, "acme");
+        assert.equal(error.details?.modelId, "missing");
+        assert.match(error.message, /acme\/missing/);
+        return true;
+      },
+    );
+  });
+});
+
+describe("ProviderRuntime adapter lifecycle", () => {
+  it("creates adapters with config and context, replaces and disposes old adapters", async () => {
+    const { runtime, registry } = makeRuntime();
+    let created = 0;
+    let disposed = 0;
+    registry.register({
+      providerId: "acme",
+      create(_config, context) {
+        created += 1;
+        assert.equal(context.providerId, "acme");
+        return {
+          descriptor: descriptor(),
+          dispose() {
+            disposed += 1;
+          },
+        };
+      },
+    });
+
+    const first = await runtime.createAdapter("acme", { apiKey: "secret" });
+    assert.equal(runtime.hasAdapter("acme"), true);
+    assert.deepEqual(registry.createCalls[0]?.config, { apiKey: "secret" });
+    assert.equal(registry.createCalls[0]?.context.providerId, "acme");
+
+    const second = await runtime.createAdapter("acme");
+    assert.notEqual(first, second);
+    assert.equal(created, 2);
+    assert.equal(disposed, 1, "re-creation disposes the previous adapter");
+
+    assert.equal(await runtime.disposeAdapter("acme"), true);
+    assert.equal(disposed, 2);
+    assert.equal(runtime.hasAdapter("acme"), false);
+    assert.equal(await runtime.disposeAdapter("acme"), false);
+    assert.equal(await runtime.disposeAdapter("never"), false);
+  });
+
+  it("disposes all adapters and aggregates dispose failures", async () => {
+    const { runtime, registry } = makeRuntime();
+    let healthyDisposed = 0;
+    const cause = new Error("close failed");
+    registry.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor({ id: "acme" }),
+          dispose() {
+            healthyDisposed += 1;
+          },
+        };
+      },
+    });
+    registry.register({
+      providerId: "broken",
+      create() {
+        return {
+          descriptor: descriptor({ id: "broken", name: "Broken" }),
+          async dispose() {
+            throw cause;
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("acme");
+    await runtime.createAdapter("broken");
+
+    await assert.rejects(
+      () => runtime.disposeAll(),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "provider-failed");
+        const failures = error.details?.failures as Array<{ providerId: string; message: string }>;
+        assert.equal(failures.length, 1);
+        assert.equal(failures[0]?.providerId, "broken");
+        assert.match(failures[0]?.message ?? "", /close failed/);
+        return true;
+      },
+    );
+    assert.equal(healthyDisposed, 1, "all adapters are attempted");
+    assert.equal(runtime.hasAdapter("acme"), false);
+    assert.equal(runtime.hasAdapter("broken"), false);
+    assert.deepEqual(await runtime.disposeAll(), undefined);
+  });
+
+  it("surfaces a dispose error as ProviderError and forgets the adapter and its catalog", async () => {
+    const cause = new Error("cannot release");
+    const { runtime, registry } = makeRuntime();
+    registry.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          async listModels() {
+            return [model("acme", "chat-large")];
+          },
+          async dispose() {
+            throw cause;
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("acme");
+    await runtime.refreshModels("acme");
+    assert.equal(runtime.listModels("acme").length, 1);
+
+    await assert.rejects(
+      () => runtime.disposeAdapter("acme"),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "provider-failed");
+        assert.equal(error.details?.method, "dispose");
+        assert.equal(error.cause, cause);
+        assert.match(error.message, /cannot release/);
+        return true;
+      },
+    );
+    assert.equal(runtime.hasAdapter("acme"), false);
+    assert.deepEqual(runtime.listModels("acme"), []);
+  });
+
+  it("requires a registry in the constructor", () => {
+    assert.throws(
+      () => new ProviderRuntime({} as unknown as ProviderRuntimeOptions),
+      (error: unknown) => error instanceof ProviderError && error.details?.category === "invalid-request",
+    );
+  });
+});
+
+describe("ProviderRuntime invocation", () => {
+  it("dispatches invoke and records metrics and logs", async () => {
+    const logger = new RecordingLogger();
+    const metrics = new RecordingMetrics();
+    const diagnostics = new RecordingDiagnostics();
+    const { runtime, registry } = makeRuntime({ logger, metrics, diagnostics });
+    const seen: ProviderRequest[] = [];
+    registry.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          async invoke(request: ProviderRequest): Promise<ProviderResponse> {
+            seen.push(request);
+            return { content: "hi there", finishReason: "stop" };
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("acme");
+
+    const response = await runtime.invoke(baseRequest());
+    assert.equal(response.content, "hi there");
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]?.model.modelId, "chat-large");
+
+    assert.equal(metrics.observations.length, 1);
+    assert.equal(metrics.observations[0]?.name, "nexus.provider.invoke.duration");
+    assert.ok((metrics.observations[0]?.value ?? -1) >= 0);
+    assert.deepEqual(metrics.observations[0]?.labels, {
+      providerId: "acme",
+      modelId: "chat-large",
+      outcome: "success",
+    });
+    assert.equal(diagnostics.entries.length, 0);
+    assert.ok(logger.calls.some((call) => call.level === "info" && call.message === "provider invoke completed"));
+  });
+
+  it("rejects missing adapters, missing chat.completion capability and unlisted models", async () => {
+    let invoked = 0;
+    const { runtime, registry } = makeRuntime();
+    registry.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          async invoke() {
+            invoked += 1;
+            return { content: "ok", finishReason: "stop" };
+          },
+        };
+      },
+    });
+
+    // Missing adapter: must be created first.
+    await assert.rejects(
+      () => runtime.invoke(baseRequest()),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "invalid-request");
+        assert.equal(error.details?.method, "invoke");
+        assert.match(error.message, /createAdapter\("acme"\)/);
+        return true;
+      },
+    );
+
+    // Declared capabilities without chat.completion are rejected before dispatch.
+    registry.register({
+      providerId: "tools-only",
+      create() {
+        return {
+          descriptor: descriptor({
+            id: "tools-only",
+            name: "Tools Only",
+            capabilities: [{ id: "tools", version: "1.0.0" }],
+          }),
+          async invoke() {
+            invoked += 1;
+            return { content: "never", finishReason: "stop" };
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("tools-only");
+    await assert.rejects(
+      () => runtime.invoke(baseRequest("tools-only")),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "invalid-request");
+        assert.equal(error.details?.capability, "chat.completion");
+        assert.match(error.message, /Missing capability "chat.completion"/);
+        return true;
+      },
+    );
+    assert.equal(invoked, 0);
+
+    // Adapters that declare no capabilities stay unconstrained.
+    registry.register({
+      providerId: "plain",
+      create() {
+        return {
+          descriptor: descriptor({ id: "plain", name: "Plain", capabilities: [] }),
+          async invoke() {
+            return { content: "plain ok", finishReason: "stop" };
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("plain");
+    assert.equal((await runtime.invoke(baseRequest("plain", "any-model"))).content, "plain ok");
+
+    // Before a catalog exists any model is allowed; once refreshed, unlisted models are rejected.
+    await runtime.createAdapter("acme");
+    assert.equal((await runtime.invoke(baseRequest("acme", "anything"))).content, "ok");
+    registry.factories.set("acme", {
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          async listModels() {
+            return [model("acme", "chat-small")];
+          },
+          async invoke() {
+            return { content: "small ok", finishReason: "stop" };
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("acme");
+    await runtime.refreshModels("acme");
+    await assert.rejects(
+      () => runtime.invoke(baseRequest("acme", "chat-large")),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "invalid-request");
+        assert.equal(error.details?.modelId, "chat-large");
+        assert.match(error.message, /not listed by provider "acme"/);
+        return true;
+      },
+    );
+    assert.equal((await runtime.invoke(baseRequest("acme", "chat-small"))).content, "small ok");
+  });
+
+  it("maps adapter failures, timeout and cancellation and captures diagnostics", async () => {
+    const cause = new Error("socket closed");
+    const diagnostics = new RecordingDiagnostics();
+    const metrics = new RecordingMetrics();
+    const { runtime, registry } = makeRuntime({ diagnostics, metrics });
+    let mode: "fail" | "hang" | "abortable" = "fail";
+    registry.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          invoke(_request, options) {
+            if (mode === "fail") return Promise.reject(cause);
+            if (mode === "hang") return new Promise<ProviderResponse>(() => undefined);
+            return new Promise<ProviderResponse>((_resolve, reject) => {
+              options?.signal?.addEventListener(
+                "abort",
+                () => {
+                  reject(new Error("aborted"));
+                },
+                { once: true },
+              );
+            });
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("acme");
+
+    await assert.rejects(
+      () => runtime.invoke(baseRequest()),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "provider-failed");
+        assert.equal(error.cause, cause);
+        assert.match(error.message, /socket closed/);
+        return true;
+      },
+    );
+    assert.equal(diagnostics.entries.length, 1);
+    assert.equal(diagnostics.entries[0]?.code, "NEXUS_PROVIDER");
+    assert.equal((diagnostics.entries[0]?.context as { method?: string }).method, "invoke");
+    assert.equal(metrics.observations[0]?.labels?.outcome, "error");
+
+    mode = "hang";
+    await assert.rejects(
+      () => runtime.invoke(baseRequest(), { timeoutMs: 15 }),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "timeout");
+        assert.equal(error.retryable, true);
+        return true;
+      },
+    );
+
+    mode = "abortable";
+    const controller = new AbortController();
+    const pending = runtime.invoke(baseRequest(), { signal: controller.signal });
+    controller.abort();
+    await assert.rejects(pending, isProviderError("cancelled"));
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await assert.rejects(
+      () => runtime.invoke(baseRequest(), { signal: preAborted.signal }),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "cancelled");
+        assert.equal(error.retryable, false);
+        return true;
+      },
+    );
+    assert.equal(diagnostics.entries.length, 4, "every dispatch failure is captured");
+  });
+});
+
+describe("ProviderRuntime streaming", () => {
+  function streamingAdapter(events: readonly ProviderStreamEvent[]): ProviderAdapter {
+    return {
+      descriptor: descriptor(),
+      async *stream() {
+        for (const event of events) yield event;
+      },
+    };
+  }
+
+  it("streams events in order and records stream metrics", async () => {
+    const logger = new RecordingLogger();
+    const metrics = new RecordingMetrics();
+    const { runtime, registry } = makeRuntime({ logger, metrics });
+    const done: ProviderResponse = { content: "Hello", finishReason: "stop" };
+    registry.register({
+      providerId: "acme",
+      create() {
+        return streamingAdapter([
+          { type: "start" },
+          { type: "delta", text: "Hel" },
+          { type: "delta", text: "lo" },
+          { type: "done", response: done },
+        ]);
+      },
+    });
+    await runtime.createAdapter("acme");
+
+    const types: string[] = [];
+    const events: ProviderStreamEvent[] = [];
+    for await (const event of runtime.stream(baseRequest())) {
+      types.push(event.type);
+      events.push(event);
+    }
+    assert.deepEqual(types, ["start", "delta", "delta", "done"]);
+    assert.deepEqual(events[3], { type: "done", response: done });
+    assert.equal(metrics.observations.length, 1);
+    assert.equal(metrics.observations[0]?.name, "nexus.provider.stream.duration");
+    assert.deepEqual(metrics.observations[0]?.labels, {
+      providerId: "acme",
+      modelId: "chat-large",
+      outcome: "success",
+    });
+    assert.ok(logger.calls.some((call) => call.level === "info" && call.message === "provider stream completed"));
+  });
+
+  it("maps terminal stream errors and dispatches stream preconditions", async () => {
+    const diagnostics = new RecordingDiagnostics();
+    const { runtime, registry } = makeRuntime({ diagnostics });
+    let mode: "error" | "timeout" = "error";
+    registry.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          async *stream(): AsyncIterable<ProviderStreamEvent> {
+            yield { type: "start" };
+            if (mode === "error") {
+              yield { type: "error", error: { message: "slow down", category: "rate-limit", retryable: true } };
+              return;
+            }
+            await new Promise<void>(() => undefined);
+          },
+        };
+      },
+    });
+
+    // Missing adapter.
+    await assert.rejects(
+      async () => {
+        for await (const _event of runtime.stream(baseRequest())) {
+          // unreachable
+        }
+      },
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "invalid-request");
+        assert.match(error.message, /createAdapter\("acme"\)/);
+        return true;
+      },
+    );
+
+    await runtime.createAdapter("acme");
+
+    await assert.rejects(
+      async () => {
+        for await (const _event of runtime.stream(baseRequest())) {
+          // unreachable after the terminal error event
+        }
+      },
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "rate-limit");
+        assert.equal(error.retryable, true);
+        assert.equal(error.message, "slow down");
+        return true;
+      },
+    );
+    assert.equal(diagnostics.entries.length, 1);
+    assert.equal((diagnostics.entries[0]?.context as { method?: string }).method, "stream");
+
+    mode = "timeout";
+    await assert.rejects(
+      async () => {
+        for await (const _event of runtime.stream(baseRequest(), { timeoutMs: 15 })) {
+          // unreachable: the stream hangs after start
+        }
+      },
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "timeout");
+        assert.equal(error.retryable, true);
+        return true;
+      },
+    );
+  });
+});
+
+describe("ProviderRuntime module wrapper", () => {
+  it("registers the runtime as a kernel service and disposes adapters on kernel stop", async () => {
+    const kernel = new NexusKernel({ logger: createLogger({ level: "fatal", sinks: [() => undefined] }), configOptions: { env: {} } });
+    let disposed = 0;
+    kernel.providers.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          dispose() {
+            disposed += 1;
+          },
+        };
+      },
+    });
+    const runtime = new ProviderRuntime({ registry: kernel.providers });
+    const module = createProviderRuntimeModule(runtime);
+    assert.equal(module.descriptor.id, PROVIDER_RUNTIME_MODULE_ID);
+    assert.deepEqual(module.descriptor.provides, [PROVIDER_RUNTIME_SERVICE_KEY]);
+
+    kernel.register(module);
+    await kernel.initialize();
+    await kernel.start();
+    assert.equal(kernel.services.get<ProviderRuntime>(PROVIDER_RUNTIME_SERVICE_KEY), runtime);
+
+    await runtime.createAdapter("acme");
+    assert.equal(runtime.hasAdapter("acme"), true);
+
+    await kernel.stop();
+    assert.equal(disposed, 1);
+    assert.equal(runtime.hasAdapter("acme"), false);
+  });
+});

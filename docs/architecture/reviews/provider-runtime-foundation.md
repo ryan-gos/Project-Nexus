@@ -50,3 +50,33 @@
 - `PROVIDER_ID_PATTERN` export, `nexus.provider.*` events, model routing, metrics and vendor
   adapters.
 - `TokenUsage` relocation/alias in `agent.ts` (provider uses its own `ProviderTokenUsage`).
+
+## Wave 02-B implementation
+
+Wave 02-B adds the `ProviderRuntime` service in `packages/core/src/provider-runtime.ts`
+(additive, exported from `@nexus/core`; see [ADR-016](../adr/ADR-016-provider-runtime-service.md)).
+
+| Area | Location |
+| --- | --- |
+| `ProviderRuntime`, `ProviderRuntimeOptions`, `ProviderRuntimeRegistry` | `packages/core/src/provider-runtime.ts` |
+| `createProviderRuntimeModule`, `PROVIDER_RUNTIME_MODULE_ID`, `PROVIDER_RUNTIME_SERVICE_KEY` | `packages/core/src/provider-runtime.ts` |
+| Service tests (catalog, lifecycle, dispatch, hooks, module wrapper) | `packages/core/test/provider-runtime-service.test.ts` |
+
+- **Model catalog:** `refreshModels(providerId?)` calls `listModels()` on created adapters, skips
+  invalid entries (non-object, mismatched/empty `providerId`, empty `modelId`), dedupes by
+  `providerId + modelId` (first wins) and caches per provider; `listModels`/`modelsForProvider`
+  return copies; `resolveModel` returns `undefined` when unknown and `requireModel` throws
+  `ProviderError` category `invalid-request`.
+- **Adapter lifecycle:** `createAdapter(providerId, config?)` uses `registry.create` (registry
+  validation and contract gate unchanged), re-creation disposes the previous adapter, and
+  `disposeAdapter`/`disposeAll` call `dispose()` and wrap/aggregate failures as
+  `ProviderError` category `provider-failed` with `cause`.
+- **Dispatch rules:** an adapter must be created first (no auto-create); if the adapter declares
+  capabilities it must declare `chat.completion`; once a provider catalog is non-empty, unlisted
+  models are rejected with `invalid-request`. Dispatch delegates to `invokeProvider` /
+  `collectProviderStream`, so timeout/cancel/provider-failed mapping is unchanged.
+- **Observability:** optional `metrics.observe("nexus.provider.invoke.duration" | "nexus.provider.stream.duration", ms, { providerId, modelId, outcome })`,
+  `diagnostics.record(...)` on dispatch/listModels/dispose failures, and `logger` info/warn.
+- **Boundaries:** `provider-runtime.ts` still imports only `@nexus/contracts` (plus
+  `node:perf_hooks`); the registry is a structural interface. No contract shape, event, package
+  or kernel API change.
