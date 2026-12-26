@@ -189,9 +189,23 @@ export class DependencyError extends NexusError {
 }
 
 /**
+ * Categories used by `AgentError.details.category` (additive, Wave 02-C; mirrors
+ * `ProviderErrorCategories`). Every AgentError thrown by the runtime uses one of these values.
+ */
+export const AgentErrorCategories = [
+  "invalid-transition",
+  "cancelled",
+  "timeout",
+  "agent-failed",
+  "tool-denied",
+] as const;
+
+export type AgentErrorCategory = (typeof AgentErrorCategories)[number];
+
+/**
  * Agent domain error over the reserved `NEXUS_AGENT` code.
- * Classify failures through `details.category` (for example `invalid-transition`,
- * `cancelled`, `timeout`, `agent-failed`).
+ * Classify failures through `details.category` using an `AgentErrorCategory`
+ * (`invalid-transition`, `cancelled`, `timeout`, `agent-failed`, `tool-denied`).
  */
 export class AgentError extends NexusError {
   constructor(message: string, options: NexusErrorDetailsOptions = {}) {

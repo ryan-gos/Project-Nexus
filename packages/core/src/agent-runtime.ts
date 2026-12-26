@@ -573,13 +573,88 @@ function validateTaskTask(task: AgentTaskInput): AgentToolSpec[] {
 }
 
 /**
+ * Run handle that owns the per-run adapter created by AgentRuntime.run.
+ *
+ * The run owns its adapter (AgentRegistry never disposes adapters it creates). `result()`
+ * settles only after `adapter.dispose()` has been attempted exactly once, whether the run
+ * resolved or rejected (success, adapter failure, cancel before start, cancel during run,
+ * timeout). A dispose failure is logged via the runtime logger and never masks the run result
+ * or the original run error. Repeated or concurrent `result()` calls share one promise and one
+ * disposal attempt.
+ */
+class RunOwnedAgentRunHandle implements AgentRunHandle {
+  private readonly controller: AgentRunController;
+  private readonly adapter: AgentAdapter;
+  private readonly agentId: string;
+  private readonly logger?: Logger;
+  private resultPromise?: Promise<AgentResponse>;
+  private disposalPromise?: Promise<void>;
+
+  constructor(controller: AgentRunController, adapter: AgentAdapter, agentId: string, logger?: Logger) {
+    this.controller = controller;
+    this.adapter = adapter;
+    this.agentId = agentId;
+    this.logger = logger;
+  }
+
+  get runId(): string {
+    return this.controller.runId;
+  }
+
+  state(): AgentState {
+    return this.controller.state();
+  }
+
+  cancel(reason?: string): void {
+    this.controller.cancel(reason);
+  }
+
+  result(): Promise<AgentResponse> {
+    if (this.resultPromise === undefined) {
+      this.resultPromise = this.runAndDispose();
+    }
+    return this.resultPromise;
+  }
+
+  private async runAndDispose(): Promise<AgentResponse> {
+    try {
+      return await this.controller.result();
+    } finally {
+      await this.disposeOnce();
+    }
+  }
+
+  private disposeOnce(): Promise<void> {
+    if (this.disposalPromise === undefined) {
+      this.disposalPromise = this.disposeAdapter();
+    }
+    return this.disposalPromise;
+  }
+
+  private async disposeAdapter(): Promise<void> {
+    try {
+      await this.adapter.dispose?.();
+    } catch (error) {
+      this.logger?.warn("agent adapter dispose failed after run", {
+        agentId: this.agentId,
+        runId: this.controller.runId,
+        error: describeError(error),
+      });
+    }
+  }
+}
+
+/**
  * Runtime service that composes AgentRegistry, tool permission checks and createAgentRun.
  *
  * `run()` is async because AgentFactory.create may be async: it validates the task and every
  * tool spec (denied or needs-approval tools reject with AgentError category `tool-denied` before
- * any adapter is created), creates the adapter, and returns an AgentRunHandle with the unchanged
- * cancel/timeout/failure semantics of createAgentRun. The provider port is only passed through as
- * a capability; AgentRuntime never creates, owns or disposes providers.
+ * any adapter is created), merges `AgentTaskInput.metadata` with explicit
+ * `options.context.metadata` (explicit context wins) into the execution context, creates the
+ * adapter, and returns an AgentRunHandle with the unchanged cancel/timeout/failure semantics of
+ * createAgentRun. The per-run adapter is owned by the run and disposed exactly once before
+ * `result()` settles. The provider port is only passed through as a capability; AgentRuntime
+ * never creates, owns or disposes providers.
  */
 export class AgentRuntime {
   private readonly registry: AgentRegistry;
@@ -599,6 +674,10 @@ export class AgentRuntime {
     const runId = createId("run");
     const sessionId = options.sessionId ?? options.context?.sessionId;
     const signal = options.signal ?? new AbortController().signal;
+    const taskMetadata = task.metadata;
+    const contextMetadata = options.context?.metadata;
+    const hasMetadata = taskMetadata !== undefined || contextMetadata !== undefined;
+    const metadata = { ...(taskMetadata ?? {}), ...(contextMetadata ?? {}) };
     const context: AgentExecutionContext = {
       ...(options.context ?? {}),
       runId,
@@ -606,11 +685,15 @@ export class AgentRuntime {
       signal,
     };
     if (sessionId !== undefined) context.sessionId = sessionId;
+    // AgentTaskInput.metadata flows into the run context; explicit options.context.metadata wins.
+    if (hasMetadata) context.metadata = metadata;
     const services: Record<string, unknown> = { ...(options.context?.services ?? {}) };
     if (this.provider !== undefined) services.provider = this.provider;
     if (Object.keys(services).length > 0) context.services = services;
 
-    const request: AgentRequest = { input: task.task, options: { tools } };
+    const requestOptions: Record<string, unknown> = { tools };
+    if (taskMetadata !== undefined) requestOptions.metadata = taskMetadata;
+    const request: AgentRequest = { input: task.task, options: requestOptions };
     if (sessionId !== undefined) request.sessionId = sessionId;
     if (task.variables !== undefined) request.variables = task.variables;
 
@@ -624,6 +707,7 @@ export class AgentRuntime {
     if (this.provider !== undefined) runOptions.provider = this.provider;
     if (options.signal !== undefined) runOptions.signal = options.signal;
     if (options.timeoutMs !== undefined) runOptions.timeoutMs = options.timeoutMs;
-    return createAgentRun(adapter, request, runOptions);
+    const controller = createAgentRun(adapter, request, runOptions);
+    return new RunOwnedAgentRunHandle(controller, adapter, agentId, this.logger);
   }
 }

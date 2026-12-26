@@ -33,6 +33,10 @@ export interface AgentRequest {
   input: string;
   sessionId?: string;
   variables?: Record<string, unknown>;
+  /**
+   * Adapter-visible request options. AgentRuntime sets `{ tools }` and, when
+   * `AgentTaskInput.metadata` is provided, mirrors it in `options.metadata` (additive, Wave 02-C).
+   */
   options?: Record<string, unknown>;
 }
 
@@ -115,6 +119,11 @@ export interface AgentTaskInput {
   task: string;
   variables?: Record<string, unknown>;
   tools?: readonly AgentToolSpec[];
+  /**
+   * Optional task metadata (additive, Wave 02-C propagation). AgentRuntime merges it into
+   * `AgentExecutionContext.metadata` (explicit `options.context.metadata` overrides it) and
+   * mirrors it on `AgentRequest.options.metadata`.
+   */
   metadata?: Record<string, unknown>;
 }
 

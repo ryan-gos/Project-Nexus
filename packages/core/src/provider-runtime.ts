@@ -547,6 +547,14 @@ export interface ProviderRuntimeOptions {
   metrics?: MetricsRecorder;
 }
 
+/** Structural guard: a usable registry must expose has(), list() and create() functions. */
+function isProviderRuntimeRegistry(value: unknown): value is ProviderRuntimeRegistry {
+  if (!isRecord(value)) return false;
+  return (
+    typeof value.has === "function" && typeof value.list === "function" && typeof value.create === "function"
+  );
+}
+
 /** Module descriptor id used by createProviderRuntimeModule(). */
 export const PROVIDER_RUNTIME_MODULE_ID = "nexus.core.provider-runtime";
 
@@ -594,8 +602,8 @@ export class ProviderRuntime {
   private readonly modelCatalog = new Map<string, ModelMetadata[]>();
 
   constructor(options: ProviderRuntimeOptions) {
-    if (options === null || typeof options !== "object" || options.registry === undefined) {
-      throw new ProviderError("ProviderRuntime requires a registry", {
+    if (!isRecord(options) || !isProviderRuntimeRegistry(options.registry)) {
+      throw new ProviderError("ProviderRuntime requires a registry with has, list and create functions", {
         retryable: false,
         details: { category: "invalid-request" },
       });

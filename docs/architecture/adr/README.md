@@ -26,6 +26,7 @@ ADRs record accepted architecture decisions for Project Nexus. The Wave 01 basel
 | ADR-016 | Provider runtime service (model catalog, adapter lifecycle, dispatch) | — (Wave 02-B) | Accepted |
 | ADR-017 | Agent runtime service, tool permissions and provider port | — (Wave 02-B) | Accepted |
 | ADR-019 | Kernel-owned ProviderRuntime composition | — (Wave 02-C) | Accepted |
+| ADR-020 | Runtime hardening: registry validation, adapter ownership, metadata propagation, error categories | — (Wave 02-C) | Accepted |
 
 Rules:
 
