@@ -197,6 +197,10 @@ Records live under `files/`. Paths are relative to `files/`; absolute paths, NUL
 | Wave 02-E independent: CLI session commands | `tests/wave-02e-cli-sessions.test.ts` |
 | Wave 02-E independent: agent run orchestration | `tests/wave-02e-agent-runner.test.ts` |
 | Wave 02-E docs consistency regression | `tests/wave-02e-docs-consistency.test.ts` |
+| Wave 03 product run command | `packages/cli/test/product-command.test.ts` |
+| Wave 03 stream framing | `packages/core/test/stream-framing.test.ts` |
+| Wave 03 observability bridge | `packages/core/test/observability-bridge.test.ts` |
+| Wave 03 additive API / dependency / docs boundary checks | `tests/wave-03-boundaries.test.ts` |
 
 ## 10. Changing a contract
 

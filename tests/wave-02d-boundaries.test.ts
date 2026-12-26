@@ -224,6 +224,8 @@ const CORE_INDEX_REEXPORTS = [
   "session-runtime",
   "agent-session-bridge",
   "agent-runner",
+  "stream-framing",
+  "observability-bridge",
 ] as const;
 
 // Additive Wave 02-E modules approved on top of the baseline + Wave 02-D set.
@@ -237,6 +239,35 @@ const WAVE_02E_NEW_FILES: Record<string, readonly string[]> = {
     "AgentRunStatus",
   ],
   "packages/cli/src/providers/echo-provider.ts": ["echoProviderDescriptor", "createEchoProviderFactory"],
+  // Additive Wave 03 modules.
+  "packages/core/src/stream-framing.ts": [
+    "StreamFrameKind",
+    "StreamFrame",
+    "StreamFramingOptions",
+    "FrameBufferResult",
+    "createFrameStream",
+    "createFrameBuffer",
+    "cancelFrames",
+    "isTerminalFrame",
+    "frameText",
+  ],
+  "packages/core/src/observability-bridge.ts": [
+    "DEFAULT_OBSERVABILITY_PREFIXES",
+    "DEFAULT_OBSERVABILITY_REDACT_KEYS",
+    "OBSERVABILITY_PAYLOAD_SUMMARY_MAX_LENGTH",
+    "ObservabilityBridgeOptions",
+    "KernelObservabilityTarget",
+    "KernelObservabilityBridgeOptions",
+    "ObservabilityBridge",
+    "createObservabilityBridge",
+    "createKernelObservabilityBridge",
+  ],
+  "packages/cli/src/product.ts": [
+    "ProductCliIo",
+    "runProductRunCommand",
+    "runSessionCreateCommand",
+    "runSessionDeleteCommand",
+  ],
 };
 
 const CONTRACTS_INDEX_REEXPORTS = [
@@ -538,7 +569,7 @@ describe("Wave 02-D dependency direction and cycle guards", () => {
     };
     for (const file of graph.keys()) visit(file, []);
     assert.equal(visited.size, graph.size);
-    assert.equal(graph.size, 44, "40 baseline src files + 2 Wave 02-D modules + 2 Wave 02-E modules");
+    assert.equal(graph.size, 47, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 modules");
   });
 });
 

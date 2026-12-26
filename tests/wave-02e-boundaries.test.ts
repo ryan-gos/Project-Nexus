@@ -148,6 +148,35 @@ const WAVE_02E_NEW_EXPORTS: Record<string, readonly string[]> = {
     "AgentRunStatus",
   ],
   "packages/cli/src/providers/echo-provider.ts": ["echoProviderDescriptor", "createEchoProviderFactory"],
+  // Additive Wave 03 modules.
+  "packages/core/src/stream-framing.ts": [
+    "StreamFrameKind",
+    "StreamFrame",
+    "StreamFramingOptions",
+    "FrameBufferResult",
+    "createFrameStream",
+    "createFrameBuffer",
+    "cancelFrames",
+    "isTerminalFrame",
+    "frameText",
+  ],
+  "packages/core/src/observability-bridge.ts": [
+    "DEFAULT_OBSERVABILITY_PREFIXES",
+    "DEFAULT_OBSERVABILITY_REDACT_KEYS",
+    "OBSERVABILITY_PAYLOAD_SUMMARY_MAX_LENGTH",
+    "ObservabilityBridgeOptions",
+    "KernelObservabilityTarget",
+    "KernelObservabilityBridgeOptions",
+    "ObservabilityBridge",
+    "createObservabilityBridge",
+    "createKernelObservabilityBridge",
+  ],
+  "packages/cli/src/product.ts": [
+    "ProductCliIo",
+    "runProductRunCommand",
+    "runSessionCreateCommand",
+    "runSessionDeleteCommand",
+  ],
 };
 
 const WAVE_02E_ROOT_SUITES = [
@@ -193,7 +222,7 @@ describe("Wave 02-E additive-only public API vs Wave 02-D baseline (7d8dacd)", (
       ...Object.keys(WAVE_02D_BASELINE_EXPORTS),
       ...Object.keys(WAVE_02E_NEW_EXPORTS),
     ].sort();
-    assert.deepEqual(relativeFiles, expectedFiles, "packages/*/src file set = 42 baseline + 2 Wave 02-E modules");
+    assert.deepEqual(relativeFiles, expectedFiles, "packages/*/src file set = 42 baseline + Wave 02-E + Wave 03 modules");
   });
 
   it("re-exports agent-runner from @nexus/core and keeps other index re-exports unchanged", async () => {
@@ -215,6 +244,8 @@ describe("Wave 02-E additive-only public API vs Wave 02-D baseline (7d8dacd)", (
       "session-runtime",
       "agent-session-bridge",
       "agent-runner",
+      "stream-framing",
+      "observability-bridge",
     ]
       .map((name) => 'export * from "./' + name + '.js";')
       .sort();
@@ -330,7 +361,7 @@ describe("Wave 02-E dependency direction and cycle guards", () => {
     }
   });
 
-  it("keeps the full packages/*/src import graph acyclic (44 files) and one-way", async () => {
+  it("keeps the full packages/*/src import graph acyclic (47 files) and one-way", async () => {
     const allowed: Record<string, readonly string[]> = {
       contracts: [],
       infrastructure: ["@nexus/contracts"],
@@ -342,7 +373,7 @@ describe("Wave 02-E dependency direction and cycle guards", () => {
       await collectTs(join(repoRoot, "packages", pkg, "src"), files);
     }
     const posixFiles = files.map((file) => toPosix(relative(repoRoot, file))).sort();
-    assert.equal(posixFiles.length, 44, "40 baseline src files + 2 Wave 02-D modules + 2 Wave 02-E modules");
+    assert.equal(posixFiles.length, 47, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 modules");
     const fileSet = new Set(posixFiles);
     const graph = new Map<string, string[]>();
 

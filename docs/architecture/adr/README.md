@@ -34,6 +34,9 @@ ADRs record accepted architecture decisions for Project Nexus. The Wave 01 basel
 | ADR-024 | Provider model routing and reference echo adapter | — (Wave 02-E) | Accepted |
 | ADR-025 | CLI session commands and doctor session check | — (Wave 02-E) | Accepted |
 | ADR-026 | Agent run orchestration (AgentRunner) | — (Wave 02-E) | Accepted |
+| ADR-027 | Product run command and session create/delete | — (Wave 03) | Accepted |
+| ADR-028 | Stream framing (ordered, cancellable, backpressure-aware) | — (Wave 03) | Accepted |
+| ADR-029 | Observability bridge (events to logs, metrics and diagnostics) | — (Wave 03) | Accepted |
 
 Rules:
 
