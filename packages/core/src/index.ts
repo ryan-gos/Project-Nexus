@@ -5,5 +5,6 @@ export * from "./config.js";
 export * from "./core-config.js";
 export * from "./module-registry.js";
 export * from "./provider-registry.js";
+export * from "./provider-runtime.js";
 export * from "./workspace.js";
 export * from "./kernel.js";
