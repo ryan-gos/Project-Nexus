@@ -9,6 +9,7 @@
 - No runtime dependencies. Adding one requires explicit approval and a supply-chain note.
 - Every change passes `npm run verify` locally before review.
 - Update the relevant document in the same change: contracts -> `docs/architecture/contracts.md`, boundaries -> `module-boundaries.md`, compatibility -> `forward-compatibility.md`, test approach -> `docs/testing/`.
+- Branches, commits, secrets policy and parallel worktrees: see `docs/development/git-workflow.md`.
 
 ## 2. Setup
 
