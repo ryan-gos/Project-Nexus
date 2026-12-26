@@ -1,4 +1,5 @@
 import {
+  ConflictError,
   SessionError,
   SessionRoles,
   SessionStatuses,
@@ -24,7 +25,8 @@ const SESSION_TRANSITIONS: Readonly<Record<SessionStatus, readonly SessionStatus
   deleted: [],
 };
 
-const SESSION_COLUMNS = "id, title, agent_id, provider_id, status, created_at, updated_at, metadata";
+const SESSION_COLUMNS =
+  "id, title, agent_id, provider_id, status, created_at, updated_at, metadata, revision";
 const MESSAGE_COLUMNS =
   "id, session_id, role, content, created_at, sequence, run_id, correlation_id, causation_id, event_id, metadata";
 const CHECKPOINT_COLUMNS = "id, session_id, sequence, created_at, state, metadata";
@@ -57,6 +59,7 @@ interface SessionRow {
   created_at: string;
   updated_at: string;
   metadata: string;
+  revision: number;
 }
 
 interface MessageRow {
@@ -104,6 +107,25 @@ function assertTransition(from: SessionStatus, to: SessionStatus): void {
     throw new SessionError(`Invalid session state transition: "${from}" -> "${to}"`, {
       details: { from, to, category: "invalid-transition" },
     });
+  }
+}
+
+function assertExpectedRevision(
+  sessionId: string,
+  actualRevision: number,
+  expectedRevision: number | undefined,
+): void {
+  if (expectedRevision === undefined) return;
+  if (typeof expectedRevision !== "number" || !Number.isInteger(expectedRevision) || expectedRevision < 1) {
+    throw new SessionError("Expected revision must be a positive integer", {
+      details: { sessionId, category: "invalid-options", expectedRevision },
+    });
+  }
+  if (expectedRevision !== actualRevision) {
+    throw new ConflictError(
+      `Session "${sessionId}" revision conflict: expected ${expectedRevision}, actual ${actualRevision}`,
+      { details: { sessionId, expectedRevision, actualRevision } },
+    );
   }
 }
 
@@ -274,8 +296,8 @@ export class SqliteSessionStore implements SessionStore {
         }
         const timestamp = this.now();
         await tx.run(
-          "INSERT INTO nexus_sessions (id, title, agent_id, provider_id, status, created_at, updated_at, metadata) " +
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "INSERT INTO nexus_sessions (id, title, agent_id, provider_id, status, created_at, updated_at, metadata, revision) " +
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
           [
             id,
             input.title ?? null,
@@ -285,6 +307,7 @@ export class SqliteSessionStore implements SessionStore {
             timestamp,
             timestamp,
             metadataJson,
+            1,
           ],
         );
         const descriptor: SessionDescriptor = {
@@ -374,7 +397,10 @@ export class SqliteSessionStore implements SessionStore {
             metadataJson,
           ],
         );
-        await tx.run("UPDATE nexus_sessions SET updated_at = ? WHERE id = ?", [timestamp, sid]);
+        await tx.run("UPDATE nexus_sessions SET updated_at = ?, revision = revision + 1 WHERE id = ?", [
+          timestamp,
+          sid,
+        ]);
         const message: SessionMessage = {
           id: messageId,
           sessionId: sid,
@@ -417,22 +443,50 @@ export class SqliteSessionStore implements SessionStore {
         const from = requireStoredStatus(row.status, id);
         assertTransition(from, "deleted");
         const timestamp = this.now();
-        await tx.run("UPDATE nexus_sessions SET status = ?, updated_at = ? WHERE id = ?", [
-          "deleted",
-          timestamp,
-          id,
-        ]);
+        await tx.run(
+          "UPDATE nexus_sessions SET status = ?, updated_at = ?, revision = revision + 1 WHERE id = ?",
+          ["deleted", timestamp, id],
+        );
         return true;
       });
     });
   }
 
-  async archive(sessionId: string): Promise<SessionDescriptor> {
-    return this.transition(sessionId, "archived", "archive");
+  /** Current optimistic-concurrency revision of a live session (ADR-032). */
+  async revision(sessionId: string): Promise<number> {
+    return this.guard("revision", async () => {
+      const row = await this.requireLive(this.db, sessionId);
+      return Number(row.revision);
+    });
   }
 
-  async restore(sessionId: string): Promise<SessionDescriptor> {
-    return this.transition(sessionId, "active", "restore");
+  async archive(
+    sessionId: string,
+    options: { expectedRevision?: number } = {},
+  ): Promise<SessionDescriptor> {
+    return this.transition(sessionId, "archived", "archive", options);
+  }
+
+  async restore(sessionId: string, options: { expectedRevision?: number } = {}): Promise<SessionDescriptor> {
+    return this.transition(sessionId, "active", "restore", options);
+  }
+
+  /**
+   * Explicit status transition with optional optimistic concurrency check. Returns the new
+   * revision and status. Deleted sessions reject with SessionError `deleted`; a stale
+   * `expectedRevision` rejects with ConflictError before transition validation.
+   */
+  async updateStatus(
+    sessionId: string,
+    status: SessionStatus,
+    options: { expectedRevision?: number } = {},
+  ): Promise<{ revision: number; status: SessionStatus }> {
+    return this.guard("updateStatus", async () => {
+      return this.db.transaction(async (tx) => {
+        const updated = await this.transitionRow(tx, sessionId, status, options);
+        return { revision: Number(updated.revision), status: requireStoredStatus(updated.status, updated.id) };
+      });
+    });
   }
 
   async saveCheckpoint(checkpoint: SessionCheckpoint): Promise<SessionCheckpoint> {
@@ -519,6 +573,7 @@ export class SqliteSessionStore implements SessionStore {
             "VALUES (?, ?, ?, ?, ?, ?)",
           [sessionId, checkpointId, sequence, createdAt, stateJson, metadataJson],
         );
+        await tx.run("UPDATE nexus_sessions SET revision = revision + 1 WHERE id = ?", [sessionId]);
         const stored: SessionCheckpoint = {
           id: checkpointId,
           sessionId,
@@ -612,18 +667,38 @@ export class SqliteSessionStore implements SessionStore {
     return result;
   }
 
-  private async transition(sessionId: string, to: SessionStatus, operation: string): Promise<SessionDescriptor> {
+  private async transition(
+    sessionId: string,
+    to: SessionStatus,
+    operation: string,
+    options: { expectedRevision?: number } = {},
+  ): Promise<SessionDescriptor> {
     return this.guard(operation, async () => {
       return this.db.transaction(async (tx) => {
-        const row = await this.requireLive(tx, sessionId);
-        const from = requireStoredStatus(row.status, row.id);
-        assertTransition(from, to);
-        const timestamp = this.now();
-        await tx.run("UPDATE nexus_sessions SET status = ?, updated_at = ? WHERE id = ?", [to, timestamp, row.id]);
-        const updated: SessionRow = { ...row, status: to, updated_at: timestamp };
+        const updated = await this.transitionRow(tx, sessionId, to, options);
         return toDescriptor(updated);
       });
     });
+  }
+
+  private async transitionRow(
+    tx: Database,
+    sessionId: string,
+    to: SessionStatus,
+    options: { expectedRevision?: number },
+  ): Promise<SessionRow> {
+    const row = await this.requireLive(tx, sessionId);
+    const from = requireStoredStatus(row.status, row.id);
+    const actualRevision = Number(row.revision);
+    assertExpectedRevision(row.id, actualRevision, options.expectedRevision);
+    assertTransition(from, to);
+    const timestamp = this.now();
+    await tx.run("UPDATE nexus_sessions SET status = ?, updated_at = ?, revision = revision + 1 WHERE id = ?", [
+      to,
+      timestamp,
+      row.id,
+    ]);
+    return { ...row, status: to, updated_at: timestamp, revision: actualRevision + 1 };
   }
 
   private async requireLive(db: Database, sessionId: unknown): Promise<SessionRow> {
@@ -663,7 +738,7 @@ export class SqliteSessionStore implements SessionStore {
         try {
           return await work();
         } catch (error) {
-          if (error instanceof SessionError) throw error;
+          if (error instanceof SessionError || error instanceof ConflictError) throw error;
           if (retriesUsed < this.retries && isSqliteBusyError(error)) {
             retriesUsed += 1;
             if (this.retryDelayMs > 0) await delay(this.retryDelayMs);
@@ -673,7 +748,7 @@ export class SqliteSessionStore implements SessionStore {
         }
       }
     } catch (error) {
-      if (error instanceof SessionError) throw error;
+      if (error instanceof SessionError || error instanceof ConflictError) throw error;
       throw new SessionError(`Session store operation "${operation}" failed`, {
         cause: error,
         details: { category: "persistence-failed", operation },
