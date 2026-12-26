@@ -65,11 +65,10 @@ versions, or runtime dependencies.
 
 ## Risks / gaps
 
-- Existing Wave 02-C root suite `tests/wave-02c-boundaries.test.ts` snapshots exact export names
-  for `database.ts` and `session-store.ts`; D3 intentionally added no exported names, but the
-  root test still cannot know about new files/docs. It is left unedited per scope.
-- ADR-018 and `contracts.md` §6 residual notes about `resume()` reads and busy timeout are not
-  updated here (out of scope); ADR-023 records the current behavior.
+- D3 added no exported names, so the Wave 02-C export snapshot in `tests/wave-02c-boundaries.test.ts`
+  stayed valid without edits.
+- ADR-018 and `contracts.md` §6 residual wording was updated by the conductor in Wave 02-D to reference
+  ADR-023 (read snapshot, `busyTimeoutMs`, `retries`, `retryDelayMs`).
 - Snapshot isolation for `resume()` relies on SQLite's transaction semantics; in the default
   rollback journal a read snapshot briefly holds a SHARED lock and can make a concurrent writer
   busy (mitigated by busy timeout/retry options).

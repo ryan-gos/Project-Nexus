@@ -104,3 +104,11 @@ exported names are added.
 - Update ADR-018 and `contracts.md` §6 residual-risk wording to reference ADR-023.
 - Consider exposing a documented default busy timeout/retry profile when composition wiring
   (`NexusModule` for `SqliteSessionStore`) lands.
+
+## Addendum (Wave 02-D integration)
+
+The "Consequences" bullet stating that ADR-018 and `docs/architecture/contracts.md` §6 "still carry the
+Wave 02-C residual notes" described the state at the time D3 committed. During conductor integration the
+§6 session-persistence paragraph was updated to document `Database.readTransaction` snapshot reads,
+`busyTimeoutMs`, `retries`/`retryDelayMs` and to point at ADR-023, and ADR-018's follow-up list was
+updated accordingly. The decision above is unchanged; only that consequence note is superseded.
