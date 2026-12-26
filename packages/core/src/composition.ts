@@ -1,5 +1,6 @@
-import { NexusKernel, type KernelOptions } from "./kernel.js";
+import { NexusKernel } from "./kernel.js";
 import { PROVIDER_RUNTIME_SERVICE_KEY, type ProviderRuntime } from "./provider-runtime.js";
+import { registerSessionComposition, type CompositionOptions } from "./session-composition.js";
 
 /**
  * Creates a kernel with kernel-owned ProviderRuntime composition enabled
@@ -7,9 +8,17 @@ import { PROVIDER_RUNTIME_SERVICE_KEY, type ProviderRuntime } from "./provider-r
  * `nexus.core.providerRuntime` from construction, and is disposed on stop
  * after modules stop/dispose. Equivalent to
  * `new NexusKernel({ ...options, providerRuntime: true })`.
+ *
+ * Additive session wiring (ADR-021): when `sessionStore` or `database` is
+ * supplied, the SQLite session store module is registered under
+ * `nexus.core.sessions` (with `migrateSessions` defaulting to `true` for a
+ * `database`). Without session inputs the composition is unchanged.
  */
-export function createKernelComposition(options: KernelOptions = {}): NexusKernel {
-  return new NexusKernel({ ...options, providerRuntime: options.providerRuntime ?? true });
+export function createKernelComposition(options: CompositionOptions = {}): NexusKernel {
+  const { sessionStore, database, migrateSessions, sessions, ...kernelOptions } = options;
+  const kernel = new NexusKernel({ ...kernelOptions, providerRuntime: kernelOptions.providerRuntime ?? true });
+  registerSessionComposition(kernel, { sessionStore, database, migrateSessions, sessions });
+  return kernel;
 }
 
 /**
