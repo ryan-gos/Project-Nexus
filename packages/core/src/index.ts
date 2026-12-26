@@ -9,5 +9,6 @@ export * from "./provider-runtime.js";
 export * from "./workspace.js";
 export * from "./kernel.js";
 export * from "./composition.js";
+export * from "./session-composition.js";
 export * from "./agent-runtime.js";
 export * from "./session-runtime.js";
