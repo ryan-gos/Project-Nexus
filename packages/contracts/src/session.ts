@@ -106,3 +106,55 @@ export const SessionEventTypes = {
 } as const;
 
 export type SessionEventType = (typeof SessionEventTypes)[keyof typeof SessionEventTypes];
+
+/** Payload of `nexus.session.created` (additive, Wave 02-D). */
+export interface SessionCreatedEventPayload {
+  sessionId: string;
+  createdAt: string;
+  agentId?: string;
+  providerId?: string;
+}
+
+/** Payload of `nexus.session.archived`. */
+export interface SessionArchivedEventPayload {
+  sessionId: string;
+  status: SessionStatus;
+  updatedAt?: string;
+}
+
+/** Payload of `nexus.session.message.appended`. */
+export interface SessionMessageAppendedEventPayload {
+  sessionId: string;
+  messageId: string;
+  role: SessionRole;
+  content?: string;
+  sequence?: number;
+  createdAt?: string;
+  runId?: string;
+  correlationId?: string;
+}
+
+/** Payload of `nexus.session.checkpoint.saved`. */
+export interface SessionCheckpointSavedEventPayload {
+  sessionId: string;
+  checkpointId: string;
+  sequence: number;
+  createdAt: string;
+}
+
+/** Payload of `nexus.session.resumed`. */
+export interface SessionResumedEventPayload {
+  sessionId: string;
+  checkpointId?: string;
+  fromSequence?: number;
+  nextSequence: number;
+  messageCount: number;
+}
+
+/** Union of every `nexus.session.*` payload (additive, Wave 02-D). */
+export type SessionEventPayload =
+  | SessionCreatedEventPayload
+  | SessionArchivedEventPayload
+  | SessionMessageAppendedEventPayload
+  | SessionCheckpointSavedEventPayload
+  | SessionResumedEventPayload;

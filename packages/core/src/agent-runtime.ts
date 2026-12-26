@@ -1,5 +1,6 @@
 import {
   AgentError,
+  AgentEventTypes,
   AgentStates,
   ConflictError,
   createId,
@@ -11,18 +12,26 @@ import {
   type AgentAdapter,
   type AgentContext,
   type AgentDescriptor,
+  type AgentEventType,
   type AgentExecutionContext,
   type AgentFactory,
   type AgentProviderPort,
   type AgentRequest,
   type AgentResponse,
+  type AgentRunCancelledEventPayload,
+  type AgentRunEventBase,
+  type AgentRunEventPayload,
+  type AgentRunFailedEventPayload,
   type AgentRunHandle,
   type AgentRunOptions,
+  type AgentRunStartedEventPayload,
+  type AgentRunSucceededEventPayload,
   type AgentState,
   type AgentTaskInput,
   type AgentToolDecision,
   type AgentToolPolicy,
   type AgentToolSpec,
+  type EventOptions,
   type EventPublisher,
   type Logger,
 } from "@nexus/contracts";
@@ -536,7 +545,11 @@ export interface AgentRuntimeOptions {
   /** Optional structural provider port handed to adapters through AgentRunOptions.provider. */
   provider?: AgentProviderPort;
   logger?: Logger;
-  /** Reserved for future agent run event emission; accepted and held, not emitted yet. */
+  /**
+   * Optional event publisher (structural: kernel.events / EventBus). When provided, runs emit
+   * `nexus.agent.run.started` plus exactly one terminal event
+   * (succeeded/failed/cancelled). Emission is best-effort and never changes run outcomes.
+   */
   events?: EventPublisher;
 }
 
@@ -582,19 +595,35 @@ function validateTaskTask(task: AgentTaskInput): AgentToolSpec[] {
  * or the original run error. Repeated or concurrent `result()` calls share one promise and one
  * disposal attempt.
  */
+interface RunEventContext {
+  readonly events: EventPublisher;
+  readonly agentId: string;
+  readonly sessionId?: string;
+  readonly correlationId?: string;
+  readonly signal?: AbortSignal;
+}
+
 class RunOwnedAgentRunHandle implements AgentRunHandle {
   private readonly controller: AgentRunController;
   private readonly adapter: AgentAdapter;
   private readonly agentId: string;
   private readonly logger?: Logger;
+  private readonly eventContext?: RunEventContext;
   private resultPromise?: Promise<AgentResponse>;
   private disposalPromise?: Promise<void>;
 
-  constructor(controller: AgentRunController, adapter: AgentAdapter, agentId: string, logger?: Logger) {
+  constructor(
+    controller: AgentRunController,
+    adapter: AgentAdapter,
+    agentId: string,
+    logger?: Logger,
+    eventContext?: RunEventContext,
+  ) {
     this.controller = controller;
     this.adapter = adapter;
     this.agentId = agentId;
     this.logger = logger;
+    this.eventContext = eventContext;
   }
 
   get runId(): string {
@@ -617,10 +646,90 @@ class RunOwnedAgentRunHandle implements AgentRunHandle {
   }
 
   private async runAndDispose(): Promise<AgentResponse> {
+    const eventContext = this.eventContext;
+    const startedAt = new Date().toISOString();
+    const startedPerf = Date.now();
+    const base = this.runEventBase(startedAt);
+    // A run "begins" only when result() enters the running state: a run cancelled before start
+    // or whose external signal is already aborted emits only the cancelled terminal event.
+    const willStart =
+      eventContext !== undefined &&
+      this.controller.state() === "created" &&
+      eventContext.signal?.aborted !== true;
+    if (willStart) {
+      await this.emitRunEvent(AgentEventTypes.RunStarted, { ...base } satisfies AgentRunStartedEventPayload);
+    }
     try {
-      return await this.controller.result();
+      const response = await this.controller.result();
+      if (eventContext !== undefined) {
+        const payload: AgentRunSucceededEventPayload = {
+          ...base,
+          durationMs: Date.now() - startedPerf,
+          outcome: "succeeded",
+          finishReason: response.finishReason,
+        };
+        await this.emitRunEvent(AgentEventTypes.RunSucceeded, payload);
+      }
+      return response;
+    } catch (error) {
+      if (eventContext !== undefined) {
+        await this.emitRunFailure(error, base, Date.now() - startedPerf);
+      }
+      throw error;
     } finally {
       await this.disposeOnce();
+    }
+  }
+
+  private runEventBase(startedAt: string): AgentRunEventBase {
+    const base: AgentRunEventBase = {
+      runId: this.controller.runId,
+      agentId: this.agentId,
+      startedAt,
+    };
+    const eventContext = this.eventContext;
+    if (eventContext?.sessionId !== undefined) base.sessionId = eventContext.sessionId;
+    if (eventContext?.correlationId !== undefined) base.correlationId = eventContext.correlationId;
+    return base;
+  }
+
+  private async emitRunFailure(error: unknown, base: AgentRunEventBase, durationMs: number): Promise<void> {
+    const category = error instanceof AgentError ? error.details?.category : undefined;
+    const message = error instanceof Error ? error.message : String(error);
+    if (this.controller.state() === "cancelled") {
+      const payload: AgentRunCancelledEventPayload = {
+        ...base,
+        durationMs,
+        outcome: "cancelled",
+        message,
+      };
+      if (category === "cancelled" || category === "timeout") payload.category = category;
+      if (typeof error === "object" && error !== null && "details" in error) {
+        const details = (error as { details?: Record<string, unknown> }).details;
+        if (typeof details?.reason === "string") payload.reason = details.reason;
+      }
+      await this.emitRunEvent(AgentEventTypes.RunCancelled, payload);
+      return;
+    }
+    const payload: AgentRunFailedEventPayload = {
+      ...base,
+      durationMs,
+      outcome: "failed",
+      message,
+    };
+    if (typeof category === "string") payload.category = category;
+    await this.emitRunEvent(AgentEventTypes.RunFailed, payload);
+  }
+
+  /** Best-effort emission: a rejecting/throwing publisher never changes run outcomes or disposal. */
+  private async emitRunEvent(type: AgentEventType, payload: AgentRunEventPayload): Promise<void> {
+    const eventContext = this.eventContext;
+    if (eventContext === undefined) return;
+    const options: EventOptions = { correlationId: eventContext.correlationId ?? this.controller.runId };
+    try {
+      await eventContext.events.emit(type, payload, options);
+    } catch {
+      // Event delivery is best-effort; listener failures must not change agent run results.
     }
   }
 
@@ -708,6 +817,17 @@ export class AgentRuntime {
     if (options.signal !== undefined) runOptions.signal = options.signal;
     if (options.timeoutMs !== undefined) runOptions.timeoutMs = options.timeoutMs;
     const controller = createAgentRun(adapter, request, runOptions);
-    return new RunOwnedAgentRunHandle(controller, adapter, agentId, this.logger);
+    const correlationId = hasMetadata ? metadata.correlationId : undefined;
+    const eventContext: RunEventContext | undefined =
+      this.events === undefined
+        ? undefined
+        : {
+            events: this.events,
+            agentId,
+            ...(sessionId !== undefined ? { sessionId } : {}),
+            ...(typeof correlationId === "string" && correlationId.length > 0 ? { correlationId } : {}),
+            ...(options.signal !== undefined ? { signal: options.signal } : {}),
+          };
+    return new RunOwnedAgentRunHandle(controller, adapter, agentId, this.logger, eventContext);
   }
 }
