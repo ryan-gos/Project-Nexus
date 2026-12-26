@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-26
 **Owner:** A4 — QA & Regression Engineer
-**Worktree:** G:\Projects\OpenCode\nexus-worktrees\a4-qa (branch agent/a4-qa, base commit 1990691)
+**Worktree:** <worktrees-dir>\a4-qa (branch agent/a4-qa, base commit 1990691)
 **Scope:** Wave 01.1 Stabilization & Hardening — baseline verification, workspace security regression, contract test specification/tests, flake check, CI coverage, consistency check.
 
 ## 1. Files created / changed
@@ -18,16 +18,16 @@ Changed:
 
 - `docs/testing/test-strategy.md` — added Wave 01.1 layers, layout entries, coverage-map rows and the static-guard exception note.
 
-Not modified: `packages/*/src`, `packages/*/test`, `scripts/*`, `.github/workflows/ci.yml`, `tsconfig.tests.json`, `docs/architecture/**`, `docs/wave-02/**`. The primary repo `G:\Projects\OpenCode\Project Nexus` was read-only (no writes).
+Not modified: `packages/*/src`, `packages/*/test`, `scripts/*`, `.github/workflows/ci.yml`, `tsconfig.tests.json`, `docs/architecture/**`, `docs/wave-02/**`. The primary repo `<workspace-root>` was read-only (no writes).
 
 ## 2. Git baseline verification (primary repo, read-only)
 
 Commands:
 
 ```bash
-git -C "G:\Projects\OpenCode\Project Nexus" log --oneline -6
-git -C "G:\Projects\OpenCode\Project Nexus" worktree list
-git -C "G:\Projects\OpenCode\Project Nexus" status --short
+git -C "<workspace-root>" log --oneline -6
+git -C "<workspace-root>" worktree list
+git -C "<workspace-root>" status --short
 ```
 
 Observed (`log`):
@@ -322,7 +322,7 @@ Mismatches: D1 (provider gate wording/semantics), D3 (line references), plus D2 
 ## 10. Environment notes
 
 - Windows host, Node `v24.19.0`, ESM, TypeScript `~5.9.3`, zero runtime dependencies.
-- User `ryan-gos\zhuot` is not an administrator; Developer Mode (`AllowDevelopmentWithoutDevLicense = 1`) allows creating file/directory symlinks and junctions without elevation. All link cases executed (0 skipped).
+- User `<local-user>` is not an administrator; Developer Mode (`AllowDevelopmentWithoutDevLicense = 1`) allows creating file/directory symlinks and junctions without elevation. All link cases executed (0 skipped).
 - Tests use `mkdtemp(join(tmpdir(), "nexus-..."))` under the OS temp directory, with cleanup in `finally`; no writes to the repository by tests; no network; no sleeps; explicit `env: {}` and silent loggers for kernel tests.
 - `npm test` requires a prior `npm run build` (tests import `@nexus/*` through `dist` via package exports); `verify` enforces format -> lint -> build -> typecheck -> test order.
 - Root `tests/**/*.ts` are not covered by `tsconfig.tests.json` (D4); A4 verified the new files with a manual `tsc --noEmit ...` run (exit 0).
@@ -350,7 +350,7 @@ Mismatches: D1 (provider gate wording/semantics), D3 (line references), plus D2 
 
 1. `node scripts/format.mjs --write` -> `format: rewrote 0 file(s)` (exit 0); `node scripts/format.mjs --check` -> `format:check passed (105 files)` (exit 0, re-run after this report was finalized).
 2. `npm run verify` -> `VERIFY_EXIT=0`: format:check passed (105 files), lint passed (34 source files), build OK, typecheck OK, `test: running 20 file(s)`, `tests 146 / suites 31 / pass 146 / fail 0 / cancelled 0 / skipped 0 / todo 0` (duration_ms 1218.2136).
-3. Committed all A4 files on branch `agent/a4-qa` with message `test(qa): Wave 01.1 security regression, contract tests and acceptance report`. Not pushed; primary `main` untouched (no writes in `G:\Projects\OpenCode\Project Nexus`).
+3. Committed all A4 files on branch `agent/a4-qa` with message `test(qa): Wave 01.1 security regression, contract tests and acceptance report`. Not pushed; primary `main` untouched (no writes in `<workspace-root>`).
 
 ## Addendum — Conductor integration fixes (post-A4)
 

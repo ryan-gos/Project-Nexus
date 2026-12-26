@@ -4,7 +4,7 @@
 **Owner:** A4 — Integration & QA Engineer
 **Branch:** `agent/a4-qa` (base `ba801c2` = main with A1 + A2 + A3 merged)
 **Date:** 2026-12-26
-**Environment:** Windows, Node v24.19.0, npm 11.17.0, worktree `G:\Projects\OpenCode\nexus-worktrees\a4-qa`
+**Environment:** Windows, Node v24.19.0, npm 11.17.0, worktree `<worktrees-dir>\a4-qa`
 
 ## 1. Scope and method
 

@@ -4,7 +4,7 @@
 **Owner:** B3 — Integration & QA Engineer
 **Branch:** `agent/b3-qa` (base `af271a9` = main with B1 + B2 merged)
 **Date:** 2026-12-26
-**Environment:** Windows, Node v24.19.0, npm 11.17.0, worktree `G:\Projects\OpenCode\nexus-worktrees\b3-qa`
+**Environment:** Windows, Node v24.19.0, npm 11.17.0, worktree `<worktrees-dir>\b3-qa`
 
 ## 1. Scope and method
 
