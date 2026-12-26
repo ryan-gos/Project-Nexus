@@ -1,5 +1,6 @@
 import { defineMigration } from "../migrations.js";
 import { sessionsMigration } from "./0002-sessions.js";
+import { sessionRevisionsMigration } from "./0003-session-revisions.js";
 
 export const baselineMigration = defineMigration({
   id: "0001_baseline",
@@ -15,4 +16,4 @@ export const baselineMigration = defineMigration({
   },
 });
 
-export const infrastructureMigrations = [baselineMigration, sessionsMigration];
+export const infrastructureMigrations = [baselineMigration, sessionsMigration, sessionRevisionsMigration];
