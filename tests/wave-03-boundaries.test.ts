@@ -160,6 +160,7 @@ const WAVE_04_NEW_EXPORTS: Record<string, readonly string[]> = {
     "ToolRegistry",
   ],
   "packages/cli/src/providers/vendor-provider.ts": ["VendorAuthType", "VendorProviderOptions", "createVendorProviderFactory", "vendorProviderDescriptor"],
+  "packages/cli/src/session/session-agent-bridge.ts": ["AgentToolSpec", "AgentToolPolicy", "RunAgentInSessionInput", "RunAgentInSessionResult", "applyToolPolicy", "runAgentInSession"],
   "packages/cli/src/omniroute-skills.ts": [
     "OMNIROUTE_SOURCE_ID",
     "OMNIROUTE_AGENT_ID",
@@ -209,7 +210,7 @@ describe("Wave 03 additive API vs Wave 02-E baseline (f8d1708)", () => {
       ...Object.keys(WAVE_03_NEW_EXPORTS),
       ...Object.keys(WAVE_04_NEW_EXPORTS),
     ].sort();
-    assert.equal(relativeFiles.length, 54, "44 Wave 02-E baseline files + 3 Wave 03 + 4 Wave 04 + 2 Wave 05 modules");
+    assert.equal(relativeFiles.length, 55, "44 Wave 02-E baseline files + 3 Wave 03 + 4 Wave 04 + 2 Wave 05 modules");
     assert.deepEqual(
       relativeFiles,
       expectedFiles,
@@ -355,7 +356,7 @@ describe("Wave 03 dependency direction and cycle guards", () => {
       await collectTs(join(repoRoot, "packages", pkg, "src"), files);
     }
     const posixFiles = files.map((file) => toPosix(relative(repoRoot, file))).sort();
-    assert.equal(posixFiles.length, 54, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 + 2 Wave 05 modules");
+    assert.equal(posixFiles.length, 55, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 + 2 Wave 05 modules");
     const fileSet = new Set(posixFiles);
     const graph = new Map<string, string[]>();
 
