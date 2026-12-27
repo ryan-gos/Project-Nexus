@@ -1,0 +1,378 @@
+import {
+  ProviderError,
+  type ModelMetadata,
+  type ProviderAdapter,
+  type ProviderDescriptor,
+  type ProviderFactory,
+  type ProviderHealth,
+  type ProviderMessage,
+  type ProviderRequest,
+  type ProviderResponse,
+  type ProviderStreamEvent,
+  type ProviderTokenUsage,
+  type ToolCall,
+  type ProviderFinishReason,
+} from "@nexus/contracts";
+
+const VENDOR_PROVIDER_ID = "vendor.openai-compatible";
+const VENDOR_PROVIDER_NAME = "Vendor OpenAI-compatible provider";
+const VENDOR_PROVIDER_VERSION = "1.0.0";
+const VENDOR_CONTRACT_VERSION = "1.1.0";
+const DEFAULT_BASE_URL = "https://api.openai.com/v1";
+const DEFAULT_AUTH_TYPE: VendorAuthType = "bearer";
+const DEFAULT_HEADER_NAME = "Authorization";
+
+export type VendorAuthType = "header" | "bearer" | "none";
+
+export interface VendorProviderOptions {
+  baseUrl?: string;
+  apiKey?: string;
+  modelCatalog?: readonly string[];
+  auth?: {
+    type?: VendorAuthType;
+    headerName?: string;
+  };
+  fetch?: typeof fetch;
+}
+
+export const vendorProviderDescriptor: ProviderDescriptor = {
+  id: VENDOR_PROVIDER_ID,
+  name: VENDOR_PROVIDER_NAME,
+  version: VENDOR_PROVIDER_VERSION,
+  contractVersion: VENDOR_CONTRACT_VERSION,
+  capabilities: [
+    { id: "chat.completion", version: "1.0.0" },
+    { id: "tools", version: "1.0.0", optional: true },
+    { id: "streaming", version: "1.0.0", optional: true },
+  ],
+};
+
+type FetchFn = typeof fetch;
+function fetchDefault(url: string | URL, init?: RequestInit): Promise<Response> {
+  return fetch(url, init);
+}
+
+function resolveBaseUrl(options: VendorProviderOptions): string {
+  const base = options.baseUrl ?? process.env.VENDOR_API_KEY ?? DEFAULT_BASE_URL;
+  return base.replace(/\/+$/, "");
+}
+
+function authHeaders(options: VendorProviderOptions): Record<string, string> {
+  const auth = options.auth ?? {};
+  const type = auth.type ?? DEFAULT_AUTH_TYPE;
+  const headerName = auth.headerName ?? DEFAULT_HEADER_NAME;
+  if (type === "none") return {};
+  if (type === "header") {
+    const apiKey = options.apiKey ?? process.env.VENDOR_API_KEY ?? "";
+    return { [headerName]: apiKey };
+  }
+  // "bearer"
+  const token = options.apiKey ?? process.env.VENDOR_API_KEY ?? "";
+  return { [headerName]: `Bearer ${token}` };
+}
+
+function buildUrl(base: string, path: string): string {
+  return base + path;
+}
+
+function headersToRecord(headers: Headers): Record<string, string> {
+  const record: Record<string, string> = {};
+  try {
+    for (const [key, value] of headers.entries()) record[key] = value;
+  } catch {
+    for (let i = 0; i < (headers as any).length; i += 2) record[(headers as any)[i]] = (headers as any)[i + 1];
+  }
+  return record;
+}
+
+function messageText(message: ProviderMessage | undefined): string {
+  if (message === undefined) return "";
+  if (typeof message.content === "string") return message.content;
+  let text = "";
+  for (const part of message.content as any[]) {
+    if (part.type === "text") text = part.text;
+  }
+  return text;
+}
+
+function lastUserText(request: ProviderRequest): string {
+  for (let index = request.messages.length - 1; index >= 0; index -= 1) {
+    const message = request.messages[index];
+    if (message !== undefined && message.role === "user") return messageText(message);
+  }
+  return "";
+}
+
+function isNonNegativeNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function mapUsage(value: unknown): ProviderTokenUsage | undefined {
+  if (!isRecord(value)) return undefined;
+  const usage: ProviderTokenUsage = {};
+  const input = value["prompt_tokens"] as number ?? value["input_tokens"] as number | undefined;
+  const output = value["completion_tokens"] as number ?? value["output_tokens"] as number | undefined;
+  const total = value["total_tokens"] as number | undefined;
+  if (isNonNegativeNumber(input)) usage.inputTokens = input as number;
+  if (isNonNegativeNumber(output)) usage.outputTokens = output as number;
+  if (isNonNegativeNumber(total)) usage.totalTokens = total as number;
+  if (Object.keys(usage).length === 0) return undefined;
+  return usage;
+}
+
+function mapFinishReason(reason: unknown): ProviderFinishReason {
+  if (typeof reason !== "string" || reason.length === 0) return "stop";
+  const mapped: Record<string, ProviderFinishReason> = {
+    stop: "stop",
+    length: "length",
+    tool_calls: "tool-calls",
+    content_filter: "content_filter",
+    error: "error",
+    cancelled: "cancelled",
+  };
+  return mapped[reason] ?? "stop";
+}
+
+function mapToolCall(value: unknown): ToolCall | undefined {
+  if (!isRecord(value)) return undefined;
+  const id = value["id"];
+  const functionValue = value["function"];
+  const name = isRecord(functionValue) ? functionValue["name"] : undefined;
+  const argumentsValue = isRecord(functionValue) ? functionValue["arguments"] : undefined;
+  if (!isNonEmptyString(id)) return undefined;
+  if (!isNonEmptyString(name)) return undefined;
+  return { id: id as string, name: name as string, arguments: isRecord(argumentsValue) ? JSON.stringify(argumentsValue) : "{}" };
+}
+
+function throwProviderError(
+  message: string,
+  context: { category?: string; status?: number; cause?: unknown; retryable?: boolean } = {},
+): ProviderError {
+  return new ProviderError(message, {
+    cause: context.cause,
+    retryable: context.retryable ?? false,
+    details: {
+category: context.category ?? "provider-failed",
+      providerId: VENDOR_PROVIDER_ID,
+      ...(context.status !== undefined ? { status: context.status } : {}),
+    },
+  });
+}
+
+async function requestJson<T>(options: VendorProviderOptions, path: string, init?: RequestInit): Promise<T> {
+  const base = resolveBaseUrl(options);
+  const url = buildUrl(base, path);
+  const fetchFn: FetchFn = options.fetch ?? fetchDefault;
+  let response: Response;
+  try {
+    response = await fetchFn(url, { ...init, method: init?.method ?? "GET", headers: { ...authHeaders(options), ...init?.headers } });
+  } catch (error) {
+    throw throwProviderError(`Vendor provider request failed: ${error instanceof Error ? error.message : String(error)}`, { category: "provider-failed", cause: error, retryable: false });
+  }
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw throwProviderError(`Vendor provider request failed with HTTP ${response.status}: ${body.length > 0 ? body : response.statusText}`, { category: "provider-failed", status: response.status, cause: new ProviderError(body, { retryable: false }), retryable: false });
+  }
+  return response.json() as Promise<T>;
+}
+
+async function requestStream(
+  options: VendorProviderOptions,
+  path: string,
+  init: RequestInit,
+): Promise<ReadableStream<Uint8Array>> {
+  const base = resolveBaseUrl(options);
+  const url = buildUrl(base, path);
+  const fetchFn: FetchFn = options.fetch ?? fetchDefault;
+  let response: Response;
+  try {
+    response = await fetchFn(url, { ...init, method: "POST", headers: { ...authHeaders(options), ...init?.headers } });;
+  } catch (error) {
+    throw throwProviderError(`Vendor provider stream request failed: ${error instanceof Error ? error.message : String(error)}`, { category: "provider-failed", cause: error, retryable: false });
+  }
+  if (!response.ok) {
+    const body = await response.text().catch(() => "");
+    throw throwProviderError(`Vendor provider stream request failed with HTTP ${response.status}: ${body.length > 0 ? body : response.statusText}`, { category: "provider-failed", status: response.status, cause: new ProviderError(body, { retryable: false }), retryable: false });
+  }
+  const stream = response.body;
+  if (stream == null) {
+    throw throwProviderError("Vendor provider stream response no body", { category: "provider-failed", retryable: false });
+  }
+  return stream;
+}
+
+function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
+  const adapter: ProviderAdapter = {
+    descriptor: vendorProviderDescriptor,
+    async listModels(): Promise<readonly ModelMetadata[]> {
+      const payload = await requestJson<{ data?: readonly unknown[] }>(options, "/models");
+      const data = Array.isArray(payload.data) ? payload.data : [];
+      const models: ModelMetadata[] = [];
+      for (const entry of data) {
+        if (!isRecord(entry)) continue;
+        const id = entry["id"];
+        if (!isNonEmptyString(id)) continue;
+        models.push({
+          providerId: VENDOR_PROVIDER_ID,
+          modelId: id as string,
+          displayName: typeof entry["display_name"] === "string" ? (entry["display_name"] as string) : undefined,
+          contextWindow: isNonNegativeNumber(entry["context_window"]) ? (entry["context_window"] as number) : undefined,
+          maxOutputTokens: isNonNegativeNumber(entry["max_output_tokens"]) ? (entry["max_output_tokens"] as number) : undefined,
+          inputModalities: Array.isArray(entry["input_modalities"]) ? entry["input_modalities"].filter(isNonEmptyString) : undefined,
+          outputModalities: Array.isArray(entry["output_modalities"]) ? entry["output_modalities"].filter(isNonEmptyString) : undefined,
+          toolCalling: entry["tool_calling"] === true,
+          streaming: entry["streaming"] === true,
+        });
+      }
+      return models;
+    },
+    async invoke(request: ProviderRequest): Promise<ProviderResponse> {
+      const body = {
+        model: request.model.modelId,
+        messages: request.messages.map((message) => {
+          const content = messageText(message);
+          if (message.role === "system") return { role: "system", content };
+          if (message.role === "assistant") return { role: "assistant", content };
+          if (message.role === "tool") return { role: "tool", content, tool_call_id: message.toolCallId };
+          return { role: "user", content };
+        }),
+        stream: false,
+      };
+      const data = await requestJson<{ choices?: readonly unknown[]; model?: string; usage?: unknown }>(options, "/chat/completions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const choices = Array.isArray(data.choices) ? data.choices : [];
+      let content = "";
+      let finishReason: ProviderFinishReason = "stop";
+      const toolCalls: ToolCall[] = [];
+      let usage: ProviderTokenUsage | undefined;
+      let modelRef: string | undefined;
+      for (const choice of choices) {
+        if (!isRecord(choice)) continue;
+        const message = choice["message"];
+        if (isRecord(message)) {
+          if (typeof message["content"] === "string") content = message["content"] as string;
+          const toolCallsValue = message["tool_calls"];
+          if (Array.isArray(toolCallsValue)) {
+            for (const toolCall of toolCallsValue) {
+              const mapped = mapToolCall(toolCall);
+              if (mapped !== undefined) toolCalls.push(mapped);
+            }
+          }
+        }
+        if (typeof choice["finish_reason"] === "string") finishReason = mapFinishReason(choice["finish_reason"]);
+      }
+      if (isRecord(data.usage)) usage = mapUsage(data.usage);
+      if (typeof data.model === "string") modelRef = data.model;
+      return {
+        content,
+        finishReason,
+        ...(toolCalls.length > 0 ? { toolCalls } : {}),
+        ...(usage !== undefined ? { usage } : {}),
+        ...(modelRef !== undefined ? { model: { providerId: VENDOR_PROVIDER_ID, modelId: modelRef } } : {}),
+      };
+    },
+    async *stream(request: ProviderRequest): AsyncIterable<ProviderStreamEvent> {
+      const body = {
+        model: request.model.modelId,
+        messages: request.messages.map((message) => {
+          const content = messageText(message);
+          if (message.role === "system") return { role: "system", content };
+          if (message.role === "assistant") return { role: "assistant", content };
+          if (message.role === "tool") return { role: "tool", content, tool_call_id: message.toolCallId };
+          return { role: "user", content };
+        }),
+        stream: true,
+      };
+      const stream = await requestStream(options, "/chat/completions", {
+        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+        body: JSON.stringify(body),
+        method: "POST",
+      });
+      const reader = stream.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let doneSent = false;
+      let startSent = false;
+      let streamedContent = "";
+      let streamedFinishReason: ProviderFinishReason = "stop";
+      let streamedUsage: ProviderTokenUsage | undefined;
+      const modelRef = { providerId: VENDOR_PROVIDER_ID, modelId: request.model.modelId };
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let newlineIndex: number;
+          while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
+            const line = buffer.slice(0, newlineIndex);
+            buffer = buffer.slice(newlineIndex + 1);
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("data:")) continue;
+            const data = trimmed.slice(5).trim();
+            if (data === "[DONE]") {
+              if (!doneSent) {
+                yield { type: "done", response: { content: streamedContent, finishReason: streamedFinishReason, ...(streamedUsage !== undefined ? { usage: streamedUsage } : {}), ...(startSent ? { model: modelRef } : {}) } };
+                doneSent = true;
+              }
+              continue;
+            }
+            let parsed: unknown;
+            try { parsed = JSON.parse(data); } catch { continue; }
+            if (!isRecord(parsed)) continue;
+            const choices = parsed["choices"];
+            if (!Array.isArray(choices) || choices.length === 0) continue;
+            const choice = choices[0];
+            if (!isRecord(choice)) continue;
+            const delta = choice["delta"];
+            const finishReason = choice["finish_reason"];
+            if (!startSent) {
+              yield { type: "start", model: modelRef };
+              startSent = true;
+            }
+            if (isRecord(delta) && typeof delta["content"] === "string") {
+              streamedContent += delta["content"] as string;
+              if ((delta["content"] as string).length > 0) {
+                yield { type: "delta", text: delta["content"] as string };
+              }
+            }
+            if (typeof finishReason === "string" && finishReason.length > 0) streamedFinishReason = mapFinishReason(finishReason);
+            if (isRecord(parsed["usage"]) && streamedUsage === undefined) streamedUsage = mapUsage(parsed["usage"]);
+          }
+        }
+        if (!doneSent) {
+          yield { type: "done", response: { content: streamedContent, finishReason: streamedFinishReason, ...(streamedUsage !== undefined ? { usage: streamedUsage } : {}), ...(startSent ? { model: modelRef } : {}) } };
+        }
+      } finally {
+        try { reader.releaseLock(); } catch { /* ignore */ }
+      }
+    },
+    async healthCheck(): Promise<ProviderHealth> {
+      return { status: "healthy", checkedAt: new Date().toISOString(), message: "vendor adapter ready" };
+    },
+    async dispose(): Promise<void> {
+      // Stateless adapter: dispose no-op, safe to call repeatedly.
+    },
+  };
+  return adapter;
+}
+
+/** Creates a `ProviderFactory` for a vendor-shaped OpenAI-compatible provider. */
+export function createVendorProviderFactory(options: VendorProviderOptions = {}): ProviderFactory {
+  return {
+    providerId: VENDOR_PROVIDER_ID,
+    create(): ProviderAdapter {
+      return createVendorAdapter(options);
+    },
+  };
+}
