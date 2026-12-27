@@ -210,6 +210,10 @@ Records live under `files/`. Paths are relative to `files/`; absolute paths, NUL
 | Wave 04 recorded fixture provider | `packages/cli/test/fixture-provider.test.ts` |
 | Wave 04 optimistic session revision | `packages/infrastructure/test/session-revision.test.ts` |
 | Wave 04 additive API / dependency / docs boundary checks | `tests/wave-04-boundaries.test.ts` |
+| Wave 05 tool registry | `packages/core/test/tool-registry.test.ts` |
+| Wave 05 OmniRoute skill adapter | `packages/cli/test/omniroute-skill-adapter.test.ts` |
+| Wave 05 OmniRoute discovery, permissions, failure and timeout | `tests/wave-05-omniroute.test.ts` |
+| Wave 05 additive API / dependency / docs boundary checks | `tests/wave-05-boundaries.test.ts` |
 
 ## 10. Changing a contract
 

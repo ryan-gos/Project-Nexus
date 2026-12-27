@@ -27,6 +27,7 @@ import {
   runSessionCreateCommand,
   runSessionDeleteCommand,
 } from "./product.js";
+import { runSkillsCommand } from "./omniroute-skills.js";
 
 export interface CliIo {
   out(line: string): void;
@@ -54,6 +55,7 @@ export const USAGE = [
   "  migrate [--db path]      Apply database migrations (default: ./nexus.db)",
   "  session <subcommand>     Manage persisted sessions (list, show, append, checkpoint, resume, archive, restore)",
   "  session create/delete    Create or delete a persisted session",
+  "  skills <subcommand>     Discover or run OmniRoute skills (discover, run)",
   '  run "<task>" [options]   Run an agent task and print the result (default agent: echo.agent)',
   "  doctor                   Check runtime prerequisites",
   "  help                     Show this help",
@@ -611,6 +613,8 @@ export async function runCli(argv: string[], io: CliIo = defaultCliIo): Promise<
         return await runMigrate(flags, io);
       case "session":
         return await runSessionCommand(argv.slice(1), io);
+      case "skills":
+        return await runSkillsCommand(argv.slice(1), io);
       case "run":
         return await runProductRunCommand(positionals.slice(1), flags, io);
       case "doctor":
