@@ -228,6 +228,7 @@ const CORE_INDEX_REEXPORTS = [
   "observability-bridge",
   "sse",
   "provider-conformance",
+  "tool-registry",
 ] as const;
 
 // Additive Wave 02-E modules approved on top of the baseline + Wave 02-D set.
@@ -294,7 +295,27 @@ const WAVE_02E_NEW_FILES: Record<string, readonly string[]> = {
     "createFixtureProviderFactory",
   ],
   "packages/infrastructure/src/migrations/0003-session-revisions.ts": ["sessionRevisionsMigration"],
+  // Additive Wave 05 modules.
+  "packages/core/src/tool-registry.ts": [
+    "TOOL_SOURCE_ID_PATTERN",
+    "ToolSourceTool",
+    "ToolCatalog",
+    "ToolSource",
+    "ToolRegistryOptions",
+    "ToolBinding",
+    "ToolRegistry",
+  ],
   "packages/cli/src/providers/vendor-provider.ts": ["VendorAuthType", "VendorProviderOptions", "createVendorProviderFactory", "vendorProviderDescriptor"],
+  "packages/cli/src/omniroute-skills.ts": [
+    "OMNIROUTE_SOURCE_ID",
+    "OMNIROUTE_AGENT_ID",
+    "OmniRouteSkillOptions",
+    "OmniRouteSkillAdapter",
+    "OmniRouteSkillsAgentOptions",
+    "createOmniRouteSkillsAgentFactory",
+    "resolveOmniRouteSkillAllowlist",
+    "runSkillsCommand",
+  ],
 };
 
 const CONTRACTS_INDEX_REEXPORTS = [
@@ -379,7 +400,7 @@ describe("Wave 02-D additive-only public API vs Wave 02-C baseline (2f9acf7)", (
       ...Object.keys(WAVE_02C_BASELINE_EXPORTS),
       ...Object.keys(WAVE_02D_NEW_FILES),
       ...Object.keys(WAVE_02E_NEW_FILES),
-].sort();
+    ].sort();
     assert.deepEqual(relativeFiles, expectedFiles, "packages/*/src file set vs baseline + Wave 02-D/02-E additions");
   });
 
@@ -597,7 +618,7 @@ describe("Wave 02-D dependency direction and cycle guards", () => {
     };
     for (const file of graph.keys()) visit(file, []);
     assert.equal(visited.size, graph.size);
-    assert.equal(graph.size, 52, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 modules");
+    assert.equal(graph.size, 54, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 + 2 Wave 05 modules");
   });
 });
 
