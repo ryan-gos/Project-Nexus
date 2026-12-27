@@ -626,5 +626,4 @@ export async function runCli(argv: string[], io: CliIo = defaultCliIo): Promise<
   }
 }
 
-// H1 vendor provider re-exports (cross-test: add exports)
 export { createVendorProviderFactory, vendorProviderDescriptor, type VendorProviderOptions, type VendorAuthType } from "./providers/vendor-provider";

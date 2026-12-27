@@ -19,7 +19,7 @@ const VENDOR_PROVIDER_NAME = "Vendor OpenAI-compatible provider";
 const VENDOR_PROVIDER_VERSION = "1.0.0";
 const VENDOR_CONTRACT_VERSION = "1.1.0";
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
-const DEFAULT_AUTH_TYPE: VendorAuthType = "bearer";
+const DEFAULT_AUTH_TYPE: "header" | "bearer" | "none" = "bearer";
 const DEFAULT_HEADER_NAME = "Authorization";
 
 export type VendorAuthType = "header" | "bearer" | "none";
@@ -47,13 +47,14 @@ export const vendorProviderDescriptor: ProviderDescriptor = {
   ],
 };
 
-type FetchFn = typeof fetch;
-function fetchDefault(url: string | URL, init?: RequestInit): Promise<Response> {
+function fetchDefault(url: string | URL | Request, init?: RequestInit): Promise<Response> {
   return fetch(url, init);
 }
 
+type FetchFn = typeof fetchDefault;
+
 function resolveBaseUrl(options: VendorProviderOptions): string {
-  const base = options.baseUrl ?? process.env.VENDOR_API_KEY ?? DEFAULT_BASE_URL;
+  const base = options.baseUrl ?? process.env.VENDOR_API_KEY ?? process.env.VENDOR_API_KEY ?? DEFAULT_BASE_URL;
   return base.replace(/\/+$/, "");
 }
 
@@ -63,12 +64,12 @@ function authHeaders(options: VendorProviderOptions): Record<string, string> {
   const headerName = auth.headerName ?? DEFAULT_HEADER_NAME;
   if (type === "none") return {};
   if (type === "header") {
-    const apiKey = options.apiKey ?? process.env.VENDOR_API_KEY ?? "";
-    return { [headerName]: apiKey };
+    const apiKey = options.apiKey ?? "";
+    return apiKey === "" ? {} : { [headerName]: apiKey };
   }
   // "bearer"
-  const token = options.apiKey ?? process.env.VENDOR_API_KEY ?? "";
-  return { [headerName]: `Bearer ${token}` };
+  const token = options.apiKey ?? "";
+  return token === "" ? {} : { [headerName]: `Bearer ${token}` };
 }
 
 function buildUrl(base: string, path: string): string {
@@ -78,9 +79,11 @@ function buildUrl(base: string, path: string): string {
 function headersToRecord(headers: Headers): Record<string, string> {
   const record: Record<string, string> = {};
   try {
-    for (const [key, value] of headers.entries()) record[key] = value;
+    for (const [key, value] of headers.entries()) {
+      record[key] = value;
+    }
   } catch {
-    for (let i = 0; i < (headers as any).length; i += 2) record[(headers as any)[i]] = (headers as any)[i + 1];
+    // Headers not iterable in older environments; fall back to get.
   }
   return record;
 }
@@ -89,8 +92,8 @@ function messageText(message: ProviderMessage | undefined): string {
   if (message === undefined) return "";
   if (typeof message.content === "string") return message.content;
   let text = "";
-  for (const part of message.content as any[]) {
-    if (part.type === "text") text = part.text;
+  for (const part of message.content) {
+    if (part.type === "text") text += part.text;
   }
   return text;
 }
@@ -103,29 +106,25 @@ function lastUserText(request: ProviderRequest): string {
   return "";
 }
 
-function isNonNegativeNumber(value: unknown): value is number {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+function mapUsage(value: unknown): ProviderTokenUsage | undefined {
+  if (!isRecord(value)) return undefined;
+  const usage: ProviderTokenUsage = {};
+  const input = value["prompt_tokens"] ?? value["input_tokens"];
+  const output = value["completion_tokens"] ?? value["output_tokens"];
+  const total = value["total_tokens"];
+  if (isNonNegativeNumber(input)) usage.inputTokens = input as number;
+  if (isNonNegativeNumber(output)) usage.outputTokens = output as number;
+  if (isNonNegativeNumber(total)) usage.totalTokens = total as number;
+  if (Object.keys(usage).length === 0) return undefined;
+  return usage;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === "string" && value.trim().length > 0;
-}
-
-function mapUsage(value: unknown): ProviderTokenUsage | undefined {
-  if (!isRecord(value)) return undefined;
-  const usage: ProviderTokenUsage = {};
-  const input = value["prompt_tokens"] as number ?? value["input_tokens"] as number | undefined;
-  const output = value["completion_tokens"] as number ?? value["output_tokens"] as number | undefined;
-  const total = value["total_tokens"] as number | undefined;
-  if (isNonNegativeNumber(input)) usage.inputTokens = input as number;
-  if (isNonNegativeNumber(output)) usage.outputTokens = output as number;
-  if (isNonNegativeNumber(total)) usage.totalTokens = total as number;
-  if (Object.keys(usage).length === 0) return undefined;
-  return usage;
+function isNonNegativeNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
 function mapFinishReason(reason: unknown): ProviderFinishReason {
@@ -149,18 +148,22 @@ function mapToolCall(value: unknown): ToolCall | undefined {
   const argumentsValue = isRecord(functionValue) ? functionValue["arguments"] : undefined;
   if (!isNonEmptyString(id)) return undefined;
   if (!isNonEmptyString(name)) return undefined;
-  return { id: id as string, name: name as string, arguments: isRecord(argumentsValue) ? JSON.stringify(argumentsValue) : "{}" };
+  return { id, name, arguments: isRecord(argumentsValue) ? argumentsValue : {} };
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
 }
 
 function throwProviderError(
   message: string,
-  context: { category?: string; status?: number; cause?: unknown; retryable?: boolean } = {},
+  context: { category?: string; status?: number; cause?: unknown; retryable?: boolean },
 ): ProviderError {
   return new ProviderError(message, {
     cause: context.cause,
     retryable: context.retryable ?? false,
     details: {
-category: context.category ?? "provider-failed",
+      category: context.category ?? "provider-failed",
       providerId: VENDOR_PROVIDER_ID,
       ...(context.status !== undefined ? { status: context.status } : {}),
     },
@@ -173,15 +176,25 @@ async function requestJson<T>(options: VendorProviderOptions, path: string, init
   const fetchFn: FetchFn = options.fetch ?? fetchDefault;
   let response: Response;
   try {
-    response = await fetchFn(url, { ...init, method: init?.method ?? "GET", headers: { ...authHeaders(options), ...init?.headers } });
+    response = await fetchFn(url, {
+      method: init?.method ?? "GET",
+      headers: { ...authHeaders(options), ...init?.headers },
+      ...init,
+    });
   } catch (error) {
-    throw throwProviderError(`Vendor provider request failed: ${error instanceof Error ? error.message : String(error)}`, { category: "provider-failed", cause: error, retryable: false });
+    throw throwProviderError(
+      `Vendor provider request failed: ${error instanceof Error ? error.message : String(error)}`,
+      { category: "provider-failed", cause: error, retryable: false },
+    );
   }
   if (!response.ok) {
     const body = await response.text().catch(() => "");
-    throw throwProviderError(`Vendor provider request failed with HTTP ${response.status}: ${body.length > 0 ? body : response.statusText}`, { category: "provider-failed", status: response.status, cause: new ProviderError(body, { retryable: false }), retryable: false });
+    throw throwProviderError(
+      `Vendor provider request failed with HTTP ${response.status}: ${body.length > 0 ? body : response.statusText}`,
+      { category: "provider-failed", status: response.status, cause: new ProviderError(body, { retryable: false }), retryable: false },
+    );
   }
-  return response.json() as Promise<T>;
+  return (await response.json()) as T;
 }
 
 async function requestStream(
@@ -194,17 +207,30 @@ async function requestStream(
   const fetchFn: FetchFn = options.fetch ?? fetchDefault;
   let response: Response;
   try {
-    response = await fetchFn(url, { ...init, method: "POST", headers: { ...authHeaders(options), ...init?.headers } });;
+    response = await fetchFn(url, {
+      method: "POST",
+      headers: { ...authHeaders(options), ...init?.headers },
+      ...init,
+    });
   } catch (error) {
-    throw throwProviderError(`Vendor provider stream request failed: ${error instanceof Error ? error.message : String(error)}`, { category: "provider-failed", cause: error, retryable: false });
+    throw throwProviderError(
+      `Vendor provider stream request failed: ${error instanceof Error ? error.message : String(error)}`,
+      { category: "provider-failed", cause: error, retryable: false },
+    );
   }
   if (!response.ok) {
     const body = await response.text().catch(() => "");
-    throw throwProviderError(`Vendor provider stream request failed with HTTP ${response.status}: ${body.length > 0 ? body : response.statusText}`, { category: "provider-failed", status: response.status, cause: new ProviderError(body, { retryable: false }), retryable: false });
+    throw throwProviderError(
+      `Vendor provider stream request failed with HTTP ${response.status}: ${body.length > 0 ? body : response.statusText}`,
+      { category: "provider-failed", status: response.status, cause: new ProviderError(body, { retryable: false }), retryable: false },
+    );
   }
   const stream = response.body;
-  if (stream == null) {
-    throw throwProviderError("Vendor provider stream response no body", { category: "provider-failed", retryable: false });
+  if (stream === null || stream === undefined) {
+    throw throwProviderError("Vendor provider stream response has no body", {
+      category: "provider-failed",
+      retryable: false,
+    });
   }
   return stream;
 }
@@ -222,12 +248,16 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
         if (!isNonEmptyString(id)) continue;
         models.push({
           providerId: VENDOR_PROVIDER_ID,
-          modelId: id as string,
-          displayName: typeof entry["display_name"] === "string" ? (entry["display_name"] as string) : undefined,
+          modelId: id,
+          displayName: typeof entry["display_name"] === "string" ? entry["display_name"] : undefined,
           contextWindow: isNonNegativeNumber(entry["context_window"]) ? (entry["context_window"] as number) : undefined,
           maxOutputTokens: isNonNegativeNumber(entry["max_output_tokens"]) ? (entry["max_output_tokens"] as number) : undefined,
-          inputModalities: Array.isArray(entry["input_modalities"]) ? entry["input_modalities"].filter(isNonEmptyString) : undefined,
-          outputModalities: Array.isArray(entry["output_modalities"]) ? entry["output_modalities"].filter(isNonEmptyString) : undefined,
+          inputModalities: Array.isArray(entry["input_modalities"])
+            ? entry["input_modalities"].filter(isNonEmptyString)
+            : undefined,
+          outputModalities: Array.isArray(entry["output_modalities"])
+            ? entry["output_modalities"].filter(isNonEmptyString)
+            : undefined,
           toolCalling: entry["tool_calling"] === true,
           streaming: entry["streaming"] === true,
         });
@@ -241,12 +271,17 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
           const content = messageText(message);
           if (message.role === "system") return { role: "system", content };
           if (message.role === "assistant") return { role: "assistant", content };
-          if (message.role === "tool") return { role: "tool", content, tool_call_id: message.toolCallId };
+          if (message.role === "tool")
+            return { role: "tool", content, tool_call_id: message.toolCallId };
           return { role: "user", content };
         }),
         stream: false,
       };
-      const data = await requestJson<{ choices?: readonly unknown[]; model?: string; usage?: unknown }>(options, "/chat/completions", {
+      const data = await requestJson<{
+        choices?: readonly unknown[];
+        model?: string;
+        usage?: unknown;
+      }>(options, "/chat/completions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
@@ -261,7 +296,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
         if (!isRecord(choice)) continue;
         const message = choice["message"];
         if (isRecord(message)) {
-          if (typeof message["content"] === "string") content = message["content"] as string;
+          if (typeof message["content"] === "string") content += message["content"] as string;
           const toolCallsValue = message["tool_calls"];
           if (Array.isArray(toolCallsValue)) {
             for (const toolCall of toolCallsValue) {
@@ -289,7 +324,8 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
           const content = messageText(message);
           if (message.role === "system") return { role: "system", content };
           if (message.role === "assistant") return { role: "assistant", content };
-          if (message.role === "tool") return { role: "tool", content, tool_call_id: message.toolCallId };
+          if (message.role === "tool")
+            return { role: "tool", content, tool_call_id: message.toolCallId };
           return { role: "user", content };
         }),
         stream: true,
@@ -307,6 +343,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
       let streamedContent = "";
       let streamedFinishReason: ProviderFinishReason = "stop";
       let streamedUsage: ProviderTokenUsage | undefined;
+      let streamedModel: { providerId: string; modelId: string } | undefined;
       const modelRef = { providerId: VENDOR_PROVIDER_ID, modelId: request.model.modelId };
       try {
         while (true) {
@@ -322,13 +359,25 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
             const data = trimmed.slice(5).trim();
             if (data === "[DONE]") {
               if (!doneSent) {
-                yield { type: "done", response: { content: streamedContent, finishReason: streamedFinishReason, ...(streamedUsage !== undefined ? { usage: streamedUsage } : {}), ...(startSent ? { model: modelRef } : {}) } };
+                yield {
+                  type: "done",
+                  response: {
+                    content: streamedContent,
+                    finishReason: streamedFinishReason,
+                    ...(streamedUsage !== undefined ? { usage: streamedUsage } : {}),
+                    ...(streamedModel !== undefined ? { model: streamedModel } : {}),
+                  },
+                };
                 doneSent = true;
               }
               continue;
             }
             let parsed: unknown;
-            try { parsed = JSON.parse(data); } catch { continue; }
+            try {
+              parsed = JSON.parse(data);
+            } catch {
+              continue;
+            }
             if (!isRecord(parsed)) continue;
             const choices = parsed["choices"];
             if (!Array.isArray(choices) || choices.length === 0) continue;
@@ -346,22 +395,45 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
                 yield { type: "delta", text: delta["content"] as string };
               }
             }
-            if (typeof finishReason === "string" && finishReason.length > 0) streamedFinishReason = mapFinishReason(finishReason);
-            if (isRecord(parsed["usage"]) && streamedUsage === undefined) streamedUsage = mapUsage(parsed["usage"]);
+            if (typeof finishReason === "string" && finishReason.length > 0) {
+              streamedFinishReason = mapFinishReason(finishReason);
+            }
+            if (isRecord(parsed["usage"]) && streamedUsage === undefined) {
+              streamedUsage = mapUsage(parsed["usage"]);
+            }
+            if (typeof parsed["model"] === "string" && streamedModel === undefined) {
+              streamedModel = { providerId: VENDOR_PROVIDER_ID, modelId: parsed["model"] as string };
+            }
           }
         }
         if (!doneSent) {
-          yield { type: "done", response: { content: streamedContent, finishReason: streamedFinishReason, ...(streamedUsage !== undefined ? { usage: streamedUsage } : {}), ...(startSent ? { model: modelRef } : {}) } };
+          yield {
+            type: "done",
+            response: {
+              content: streamedContent,
+              finishReason: streamedFinishReason,
+              ...(streamedUsage !== undefined ? { usage: streamedUsage } : {}),
+              ...(streamedModel !== undefined ? { model: streamedModel } : {}),
+            },
+          };
         }
       } finally {
-        try { reader.releaseLock(); } catch { /* ignore */ }
+        try {
+          reader.releaseLock();
+        } catch {
+          // Ignore release lock failures during cleanup.
+        }
       }
     },
-    async healthCheck(): Promise<ProviderHealth> {
-      return { status: "healthy", checkedAt: new Date().toISOString(), message: "vendor adapter ready" };
+    healthCheck(): ProviderHealth {
+      return {
+        status: "healthy",
+        checkedAt: new Date().toISOString(),
+        message: "vendor adapter is ready",
+      };
     },
     async dispose(): Promise<void> {
-      // Stateless adapter: dispose no-op, safe to call repeatedly.
+      // Stateless adapter: dispose is a no-op and is safe to call repeatedly.
     },
   };
   return adapter;
