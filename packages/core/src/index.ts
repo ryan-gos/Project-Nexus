@@ -19,3 +19,4 @@ export * from "./stream-framing.js";
 export * from "./sse.js";
 export * from "./observability-bridge.js";
 export * from "./cost-budget.js";
+export * from "./tool-registry.js";

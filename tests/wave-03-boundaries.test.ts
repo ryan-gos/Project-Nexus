@@ -150,6 +150,27 @@ const WAVE_04_NEW_EXPORTS: Record<string, readonly string[]> = {
     "createFixtureProviderFactory",
   ],
   "packages/infrastructure/src/migrations/0003-session-revisions.ts": ["sessionRevisionsMigration"],
+  "packages/core/src/tool-registry.ts": [
+    "TOOL_SOURCE_ID_PATTERN",
+    "ToolSourceTool",
+    "ToolCatalog",
+    "ToolSource",
+    "ToolRegistryOptions",
+    "ToolBinding",
+    "ToolRegistry",
+  ],
+  "packages/cli/src/providers/vendor-provider.ts": ["VendorAuthType", "VendorProviderOptions", "createVendorProviderFactory", "vendorProviderDescriptor"],
+  "packages/core/src/cost-budget.ts": ["ModelPricing", "UsageRecord", "CostSummary", "BudgetLimit", "BudgetCheckResult", "normalizeTokens", "estimateCost", "summarizeUsage", "checkBudget", "UsageTracker"],
+  "packages/cli/src/omniroute-skills.ts": [
+    "OMNIROUTE_SOURCE_ID",
+    "OMNIROUTE_AGENT_ID",
+    "OmniRouteSkillOptions",
+    "OmniRouteSkillAdapter",
+    "OmniRouteSkillsAgentOptions",
+    "createOmniRouteSkillsAgentFactory",
+    "resolveOmniRouteSkillAllowlist",
+    "runSkillsCommand",
+  ],
 };
 
 const WAVE_03_ROOT_SUITES = [
@@ -189,7 +210,7 @@ describe("Wave 03 additive API vs Wave 02-E baseline (f8d1708)", () => {
       ...Object.keys(WAVE_03_NEW_EXPORTS),
       ...Object.keys(WAVE_04_NEW_EXPORTS),
     ].sort();
-    assert.equal(relativeFiles.length, 51, "44 Wave 02-E baseline files + 3 Wave 03 + 4 Wave 04 modules");
+    assert.equal(relativeFiles.length, 55, "44 Wave 02-E baseline files + 3 Wave 03 + 4 Wave 04 + 2 Wave 05 modules");
     assert.deepEqual(
       relativeFiles,
       expectedFiles,
@@ -219,8 +240,8 @@ describe("Wave 03 additive API vs Wave 02-E baseline (f8d1708)", () => {
       .map((name) => 'export * from "./' + name + '.js";')
       .sort();
     const coreIndex = reexportLines(await readSource("packages/core/src/index.ts"));
-    assert.equal(coreIndex.length, baselineReexports.length + 4);
-    assert.equal(coreIndex.length, 20);
+    assert.equal(coreIndex.length, baselineReexports.length + 5);
+    assert.equal(coreIndex.length, 22);
     for (const line of baselineReexports) {
       assert.ok(coreIndex.includes(line), "missing baseline core re-export: " + line);
     }
@@ -230,6 +251,7 @@ describe("Wave 03 additive API vs Wave 02-E baseline (f8d1708)", () => {
       'export * from "./provider-conformance.js";',
       'export * from "./sse.js";',
       'export * from "./stream-framing.js";',
+      'export * from "./tool-registry.js";',
     ]);
     assert.equal(reexportLines(await readSource("packages/contracts/src/index.ts")).length, 13);
     assert.equal(reexportLines(await readSource("packages/infrastructure/src/index.ts")).length, 10);
@@ -334,7 +356,7 @@ describe("Wave 03 dependency direction and cycle guards", () => {
       await collectTs(join(repoRoot, "packages", pkg, "src"), files);
     }
     const posixFiles = files.map((file) => toPosix(relative(repoRoot, file))).sort();
-    assert.equal(posixFiles.length, 51, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 modules");
+    assert.equal(posixFiles.length, 55, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 + 2 Wave 05 modules");
     const fileSet = new Set(posixFiles);
     const graph = new Map<string, string[]>();
 
