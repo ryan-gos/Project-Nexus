@@ -240,13 +240,13 @@ describe("Wave 03 additive API vs Wave 02-E baseline (f8d1708)", () => {
       .map((name) => 'export * from "./' + name + '.js";')
       .sort();
     const coreIndex = reexportLines(await readSource("packages/core/src/index.ts"));
-    assert.equal(coreIndex.length, baselineReexports.length + 5);
+    assert.equal(coreIndex.length, baselineReexports.length + 6);
     assert.equal(coreIndex.length, 22);
     for (const line of baselineReexports) {
       assert.ok(coreIndex.includes(line), "missing baseline core re-export: " + line);
     }
     const additions = coreIndex.filter((line) => !baselineReexports.includes(line)).sort();
-    assert.deepEqual(additions, [
+ ['export * from "./cost-budget.js";', 'export * from "./observability-bridge.js";', 'export * from "./provider-conformance.js";', 'export * from "./sse.js";', 'export * from "./stream-framing.js";', 'export * from "./tool-registry.js";']
       'export * from "./observability-bridge.js";',
       'export * from "./provider-conformance.js";',
       'export * from "./sse.js";',

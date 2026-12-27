@@ -140,8 +140,9 @@ describe("Wave 05 additive API vs Wave 04 baseline", () => {
     assert.equal(reexportLines(await readSource("packages/infrastructure/src/index.ts")).length, 10);
     assert.equal(reexportLines(await readSource("packages/cli/src/index.ts")).length, 0);
     const coreIndex = reexportLines(await readSource("packages/core/src/index.ts"));
-    assert.equal(coreIndex.length, 22);
+    assert.equal(coreIndex.length, 23);
     assert.ok(coreIndex.includes('export * from "./tool-registry.js";'), "core index must re-export tool-registry");
+assert.ok(coreIndex.includes('export * from "./cost-budget.js";'), "core index must re-export cost-budget");
   });
 
   it("leaves the shared provider and agent contracts untouched", async () => {
