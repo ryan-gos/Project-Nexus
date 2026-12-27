@@ -626,4 +626,4 @@ export async function runCli(argv: string[], io: CliIo = defaultCliIo): Promise<
   }
 }
 
-export { createVendorProviderFactory, vendorProviderDescriptor, type VendorProviderOptions, type VendorAuthType } from "./providers/vendor-provider";
+export { createVendorProviderFactory, vendorProviderDescriptor, type VendorProviderOptions, type VendorAuthType } from "./providers/vendor-provider.js";
