@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  estimateCost,
+  summarizeUsage,
+  checkBudget,
+  UsageTracker,
+  type ModelPricing,
+  type UsageRecord,
+  type CostSummary,
+  type BudgetLimit,
+  type BudgetCheckResult,
+} from "@nexus/core";
+
+describe("estimateCost", () => {
+  const pricing: ModelPricing = { inputPer1k: 2, outputPer1k: 3 };
+
+  it("prices input and output per 1k", () => {
+    assert.strictEqual(estimateCost({ inputTokens: 1000, outputTokens: 1000 }, pricing), 5);
+  });
+
+  it("uses totalPer1k when set", () => {
+    const totalPricing: ModelPricing = { totalPer1k: 4 };
+    assert.strictEqual(estimateCost({ inputTokens: 2000, outputTokens: 3000 }, totalPricing), 20);
+    assert.strictEqual(
+      estimateCost({ inputTokens: 1000, outputTokens: 1000 }, { totalPer1k: 4 }),
+      8,
+    );
+  });
+
+  it("missing tokens and missing rates contribute 0", () => {
+    assert.strictEqual(estimateCost({}, pricing), 0);
+    assert.strictEqual(estimateCost({ inputTokens: 1000 }, {}), 0);
+    assert.strictEqual(estimateCost({ totalTokens: 1000 }, {}), 0);
+  });
+
+  it("negatives clamp to 0", () => {
+    assert.strictEqual(estimateCost({ inputTokens: -500 }, pricing), 0);
+    assert.strictEqual(estimateCost({ inputTokens: 1000, outputTokens: -2000 }, pricing), 2);
+    const negTotal: ModelPricing = { totalPer1k: 1 };
+    assert.strictEqual(estimateCost({ totalTokens: -1000 }, negTotal), 0);
+  });
+
+  it("totalTokens falls back to input+output when absent", () => {
+    assert.strictEqual(estimateCost({ inputTokens: 1000, outputTokens: 1000 }, { totalPer1k: 4 }), 8);
+  });
+});
+
+describe("summarizeUsage", () => {
+  const records: UsageRecord[] = [
+    { providerId: "acme", modelId: "chat-large", inputTokens: 100, outputTokens: 50, totalTokens: 150, timestamp: "2026-01-01T00:00:00Z" },
+    { providerId: "acme", modelId: "chat-large", inputTokens: 200, outputTokens: 100, totalTokens: 300, timestamp: "2026-01-01T00:01:00Z" },
+    { providerId: "acme", modelId: "chat-small", inputTokens: 50, outputTokens: 25, timestamp: "2026-01-01T00:02:00Z" },
+    { providerId: "other", inputTokens: 10, outputTokens: 5, totalTokens: 15, timestamp: "2026-01-01T00:03:00Z" },
+    { providerId: "acme", inputTokens: 5, outputTokens: 5, totalTokens: 10, timestamp: "2026-01-01T00:04:00Z" },
+  ];
+
+  it("groups by providerId then modelId", () => {
+    const summaries = summarizeUsage(records);
+    assert.strictEqual(summaries.length, 4);
+    const large = summaries.find((s) => s.providerId === "acme" && s.modelId === "chat-large")!;
+    assert.strictEqual(large.calls, 2);
+    assert.strictEqual(large.inputTokens, 300);
+    assert.strictEqual(large.outputTokens, 150);
+    assert.strictEqual(large.totalTokens, 450);
+    const noModel = summaries.find((s) => s.providerId === "acme" && s.modelId === undefined)!;
+    assert.strictEqual(noModel.totalTokens, 10);
+  });
+
+  it("estimatedCost undefined without pricing", () => {
+    const summaries = summarizeUsage(records);
+    assert.ok(summaries.every((s) => s.estimatedCost === undefined));
+  });
+
+  it("pricing key: full key then provider fallback", () => {
+    const pricing: Record<string, ModelPricing> = {
+      "acme/chat-large": { inputPer1k: 2, outputPer1k: 3 },
+      "other": { inputPer1k: 1 },
+    };
+    const summaries = summarizeUsage(records, pricing);
+    const large = summaries.find((s) => s.providerId === "acme" && s.modelId === "chat-large")!;
+    // 300*2/1000 + 150*3/1000 = 0.6 + 0.45 = 1.05
+    assert.strictEqual(large.estimatedCost, 1.05);
+    const small = summaries.find((s) => s.providerId === "acme" && s.modelId === "chat-small")!;
+    assert.strictEqual(small.estimatedCost, undefined);
+    const other = summaries.find((s) => s.providerId === "other")!;
+    assert.strictEqual(other.estimatedCost, 0.01); // 10*1/1000
+  });
+
+  it("coerces negatives to 0", () => {
+    const negatives: UsageRecord[] = [
+      { providerId: "a", inputTokens: -50, outputTokens: -50, totalTokens: -100, timestamp: "2026-01-01T00:00:00Z" },
+    ];
+    const summaries = summarizeUsage(negatives);
+    assert.deepStrictEqual(summaries[0], { providerId: "a", modelId: undefined, calls: 1, inputTokens: 0, outputTokens: 0, totalTokens: 0 });
+  });
+
+  it("empty input returns empty array", () => {
+    assert.deepStrictEqual(summarizeUsage([]), []);
+  });
+});
+
+describe("checkBudget", () => {
+  const records: UsageRecord[] = [
+    { providerId: "a", modelId: "m", inputTokens: 100, outputTokens: 100, totalTokens: 200, timestamp: "2026-01-01T00:00:00Z" },
+  ];
+
+  it("not exceeded", () => {
+    const result = checkBudget(records, { maxTotalTokens: 500 });
+    assert.strictEqual(result.exceeded, false);
+    assert.strictEqual(result.totalTokens, 200);
+    assert.deepStrictEqual(result.reasons, []);
+  });
+
+  it("exceeded with reasons", () => {
+    const result = checkBudget(records, { maxTotalTokens: 100 });
+    assert.strictEqual(result.exceeded, true);
+    assert.strictEqual(result.reasons.length, 1);
+    assert.match(result.reasons[0], /^totalTokens:200>100$/);
+  });
+
+  it("estimated cost exceeded", () => {
+    const pricing: Record<string, ModelPricing> = { "a/m": { inputPer1k: 2, outputPer1k: 3 } };
+    const result = checkBudget(records, { maxEstimatedCost: 0.1 }, pricing);
+    assert.strictEqual(result.exceeded, true);
+    assert.ok(result.estimatedCost !== undefined);
+    assert.match(result.reasons[0], /^estimatedCost:/);
+  });
+
+  it("estimatedCost undefined when no pricing", () => {
+    const result = checkBudget(records, { maxEstimatedCost: 0.1 });
+    assert.strictEqual(result.exceeded, false);
+    assert.strictEqual(result.estimatedCost, undefined);
+  });
+
+  it("empty input", () => {
+    const result = checkBudget([], { maxTotalTokens: 10 });
+    assert.strictEqual(result.exceeded, false);
+    assert.strictEqual(result.totalTokens, 0);
+    assert.deepStrictEqual(result.reasons, []);
+  });
+});
+
+describe("UsageTracker", () => {
+  it("record / records / reset lifecycle", () => {
+    const tracker = new UsageTracker();
+    const n = tracker.record({ providerId: "a", modelId: "m", inputTokens: 10, outputTokens: 10, totalTokens: 20, timestamp: "2026-01-01T00:00:00Z" });
+    assert.strictEqual(n, 1);
+    assert.strictEqual(tracker.records().length, 1);
+    tracker.reset();
+    assert.strictEqual(tracker.records().length, 0);
+    assert.deepStrictEqual(tracker.summary(), []);
+  });
+
+  it("summary and check delegate", () => {
+    const tracker = new UsageTracker();
+    tracker.record({ providerId: "a", modelId: "m", inputTokens: 100, outputTokens: 100, totalTokens: 200, timestamp: "2026-01-01T00:00:00Z" });
+    const result = tracker.check({ maxTotalTokens: 50 });
+    assert.strictEqual(result.exceeded, true);
+    assert.strictEqual(result.totalTokens, 200);
+    const summary = tracker.summary();
+    assert.strictEqual(summary[0].calls, 1);
+    tracker.reset();
+    assert.strictEqual(tracker.check({ maxTotalTokens: 1 }).exceeded, false);
+  });
+});
