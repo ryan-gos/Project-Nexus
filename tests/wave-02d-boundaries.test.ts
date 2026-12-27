@@ -305,6 +305,7 @@ const WAVE_02E_NEW_FILES: Record<string, readonly string[]> = {
     "ToolBinding",
     "ToolRegistry",
   ],
+  "packages/cli/src/providers/vendor-provider.ts": ["VendorAuthType", "VendorProviderOptions", "createVendorProviderFactory", "vendorProviderDescriptor"],
   "packages/cli/src/omniroute-skills.ts": [
     "OMNIROUTE_SOURCE_ID",
     "OMNIROUTE_AGENT_ID",
@@ -617,7 +618,7 @@ describe("Wave 02-D dependency direction and cycle guards", () => {
     };
     for (const file of graph.keys()) visit(file, []);
     assert.equal(visited.size, graph.size);
-    assert.equal(graph.size, 53, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 + 2 Wave 05 modules");
+    assert.equal(graph.size, 54, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 + 2 Wave 05 modules");
   });
 });
 

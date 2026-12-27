@@ -210,6 +210,7 @@ const WAVE_02E_NEW_EXPORTS: Record<string, readonly string[]> = {
     "ToolBinding",
     "ToolRegistry",
   ],
+  "packages/cli/src/providers/vendor-provider.ts": ["VendorAuthType", "VendorProviderOptions", "createVendorProviderFactory", "vendorProviderDescriptor"],
   "packages/cli/src/omniroute-skills.ts": [
     "OMNIROUTE_SOURCE_ID",
     "OMNIROUTE_AGENT_ID",
@@ -419,7 +420,7 @@ describe("Wave 02-E dependency direction and cycle guards", () => {
       await collectTs(join(repoRoot, "packages", pkg, "src"), files);
     }
     const posixFiles = files.map((file) => toPosix(relative(repoRoot, file))).sort();
-    assert.equal(posixFiles.length, 53, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 + 2 Wave 05 modules");
+    assert.equal(posixFiles.length, 54, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 + 2 Wave 05 modules");
     const fileSet = new Set(posixFiles);
     const graph = new Map<string, string[]>();
 
