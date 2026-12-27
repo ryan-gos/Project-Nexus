@@ -226,6 +226,7 @@ const CORE_INDEX_REEXPORTS = [
   "agent-runner",
   "stream-framing",
   "observability-bridge",
+ "cost-budget",
   "sse",
   "provider-conformance",
   "tool-registry",
@@ -306,6 +307,7 @@ const WAVE_02E_NEW_FILES: Record<string, readonly string[]> = {
     "ToolRegistry",
   ],
   "packages/cli/src/providers/vendor-provider.ts": ["VendorAuthType", "VendorProviderOptions", "createVendorProviderFactory", "vendorProviderDescriptor"],
+  "packages/cli/src/session/session-agent-bridge.ts": ["AgentToolSpec", "AgentToolPolicy", "RunAgentInSessionInput", "RunAgentInSessionResult", "applyToolPolicy", "runAgentInSession"],
   "packages/core/src/cost-budget.ts": ["ModelPricing", "UsageRecord", "CostSummary", "BudgetLimit", "BudgetCheckResult", "normalizeTokens", "estimateCost", "summarizeUsage", "checkBudget", "UsageTracker"],
   "packages/cli/src/omniroute-skills.ts": [
     "OMNIROUTE_SOURCE_ID",
@@ -619,7 +621,7 @@ describe("Wave 02-D dependency direction and cycle guards", () => {
     };
     for (const file of graph.keys()) visit(file, []);
     assert.equal(visited.size, graph.size);
-    assert.equal(graph.size, 55, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 + 2 Wave 05 modules");
+    assert.equal(graph.size, 56, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 + 2 Wave 05 modules");
   });
 });
 
