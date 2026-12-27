@@ -201,6 +201,7 @@ const WAVE_02E_NEW_EXPORTS: Record<string, readonly string[]> = {
     "createFixtureProviderFactory",
   ],
   "packages/infrastructure/src/migrations/0003-session-revisions.ts": ["sessionRevisionsMigration"],
+  "packages/cli/src/providers/vendor-provider.ts": ["VendorAuthType", "VendorProviderOptions", "createVendorProviderFactory", "vendorProviderDescriptor"],
 };
 
 const WAVE_02E_ROOT_SUITES = [
@@ -245,7 +246,7 @@ describe("Wave 02-E additive-only public API vs Wave 02-D baseline (7d8dacd)", (
     const expectedFiles = [
       ...Object.keys(WAVE_02D_BASELINE_EXPORTS),
       ...Object.keys(WAVE_02E_NEW_EXPORTS),
-    ].sort();
+].sort();
     assert.deepEqual(relativeFiles, expectedFiles, "packages/*/src file set = 42 baseline + Wave 02-E + Wave 03 modules");
   });
 
@@ -399,7 +400,7 @@ describe("Wave 02-E dependency direction and cycle guards", () => {
       await collectTs(join(repoRoot, "packages", pkg, "src"), files);
     }
     const posixFiles = files.map((file) => toPosix(relative(repoRoot, file))).sort();
-    assert.equal(posixFiles.length, 51, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 modules");
+    assert.equal(posixFiles.length, 52, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 modules");
     const fileSet = new Set(posixFiles);
     const graph = new Map<string, string[]>();
 

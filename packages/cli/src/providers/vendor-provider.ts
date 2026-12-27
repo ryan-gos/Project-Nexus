@@ -54,7 +54,7 @@ function fetchDefault(url: string | URL | Request, init?: RequestInit): Promise<
 type FetchFn = typeof fetchDefault;
 
 function resolveBaseUrl(options: VendorProviderOptions): string {
-  const base = options.baseUrl ?? process.env.VENDOR_API_KEY ?? DEFAULT_BASE_URL;
+const base = options.baseUrl ?? DEFAULT_BASE_URL;
   return base.replace(/\/+$/, "");
 }
 

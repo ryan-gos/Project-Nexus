@@ -294,6 +294,7 @@ const WAVE_02E_NEW_FILES: Record<string, readonly string[]> = {
     "createFixtureProviderFactory",
   ],
   "packages/infrastructure/src/migrations/0003-session-revisions.ts": ["sessionRevisionsMigration"],
+  "packages/cli/src/providers/vendor-provider.ts": ["VendorAuthType", "VendorProviderOptions", "createVendorProviderFactory", "vendorProviderDescriptor"],
 };
 
 const CONTRACTS_INDEX_REEXPORTS = [
@@ -378,7 +379,7 @@ describe("Wave 02-D additive-only public API vs Wave 02-C baseline (2f9acf7)", (
       ...Object.keys(WAVE_02C_BASELINE_EXPORTS),
       ...Object.keys(WAVE_02D_NEW_FILES),
       ...Object.keys(WAVE_02E_NEW_FILES),
-    ].sort();
+].sort();
     assert.deepEqual(relativeFiles, expectedFiles, "packages/*/src file set vs baseline + Wave 02-D/02-E additions");
   });
 
@@ -596,7 +597,7 @@ describe("Wave 02-D dependency direction and cycle guards", () => {
     };
     for (const file of graph.keys()) visit(file, []);
     assert.equal(visited.size, graph.size);
-    assert.equal(graph.size, 51, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 modules");
+    assert.equal(graph.size, 52, "40 baseline + 2 Wave 02-D + 2 Wave 02-E + 3 Wave 03 + 4 Wave 04 modules");
   });
 });
 
