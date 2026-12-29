@@ -164,3 +164,148 @@ describe("UsageTracker", () => {
     assert.strictEqual(tracker.check({ maxTotalTokens: 1 }).exceeded, false);
   });
 });
+
+describe("checkBudget fail-closed", () => {
+  const at = "2026-01-01T00:00:00Z";
+  const usage = (tokens: Partial<UsageRecord> = { inputTokens: 1000, outputTokens: 1000 }): UsageRecord => ({
+    providerId: "a",
+    modelId: "m",
+    timestamp: at,
+    ...tokens,
+  });
+  const full: Record<string, ModelPricing> = { "a/m": { inputPer1k: 2, outputPer1k: 3 } };
+
+  it("normal complete estimate", () => {
+    const result = checkBudget([usage()], { maxEstimatedCost: 10 }, full);
+    assert.strictEqual(result.exceeded, false);
+    assert.strictEqual(result.estimatedCost, 5);
+    assert.strictEqual(result.costStatus, "complete");
+    assert.strictEqual(summarizeUsage([usage()], full)[0].costStatus, "complete");
+  });
+
+  it("partial pricing: a used counter has no rate", () => {
+    const result = checkBudget([usage()], { maxEstimatedCost: 10 }, { "a/m": { inputPer1k: 2 } });
+    assert.strictEqual(result.exceeded, true);
+    assert.strictEqual(result.estimatedCost, 2);
+    assert.strictEqual(result.costStatus, "partial");
+    assert.deepStrictEqual(result.reasons, ["estimatedCost:incomplete"]);
+  });
+
+  it("partial pricing: one of two models has no entry", () => {
+    const records = [usage(), { ...usage(), modelId: "unknown" }];
+    const result = checkBudget(records, { maxEstimatedCost: 10 }, full);
+    assert.strictEqual(result.exceeded, true);
+    assert.strictEqual(result.costStatus, "partial");
+  });
+
+  it("partial estimate: records lacking the split counters are not hidden by bucket totals", () => {
+    const records = [usage(), usage({ totalTokens: 1_000_000 })];
+    const result = checkBudget(records, { maxEstimatedCost: 10 }, full);
+    assert.strictEqual(result.exceeded, true);
+    assert.strictEqual(result.costStatus, "partial");
+  });
+
+  it("partial estimate: total tokens beyond input+output are unpriced", () => {
+    const records = [usage({ inputTokens: 1000, outputTokens: 1000, totalTokens: 9000 })];
+    assert.strictEqual(checkBudget(records, { maxEstimatedCost: 10 }, full).exceeded, true);
+  });
+
+  it("partial estimate: record with no token counts", () => {
+    const result = checkBudget([usage({})], { maxEstimatedCost: 10 }, full);
+    assert.strictEqual(result.exceeded, true);
+    assert.notStrictEqual(result.costStatus, "complete");
+  });
+
+  it("entirely missing pricing is not zero cost", () => {
+    const unmatched: Record<string, ModelPricing>[] = [{}, { "a/m": {} }, { other: { totalPer1k: 1 } }];
+    for (const pricing of unmatched) {
+      const result = checkBudget([usage()], { maxEstimatedCost: 10 }, pricing);
+      assert.strictEqual(result.exceeded, true, JSON.stringify(pricing));
+      assert.strictEqual(result.estimatedCost, undefined, JSON.stringify(pricing));
+      assert.strictEqual(result.costStatus, "unavailable", JSON.stringify(pricing));
+    }
+  });
+
+  it("omitted pricing argument is reported as unavailable", () => {
+    const result = checkBudget([usage()], { maxEstimatedCost: 10 });
+    assert.strictEqual(result.costStatus, "unavailable");
+  });
+
+  it("zero-token counters need no rate", () => {
+    const records = [usage({ inputTokens: 1000, outputTokens: 0 })];
+    const result = checkBudget(records, { maxEstimatedCost: 10 }, { "a/m": { inputPer1k: 2 } });
+    assert.strictEqual(result.exceeded, false);
+    assert.strictEqual(result.costStatus, "complete");
+  });
+
+  it("NaN / Infinity / negative usage cannot bypass either budget", () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -1_000_000]) {
+      for (const field of ["inputTokens", "outputTokens", "totalTokens"] as const) {
+        const records = [usage({ inputTokens: 1000, outputTokens: 1000, [field]: bad })];
+        const label = field + "=" + String(bad);
+        assert.strictEqual(checkBudget(records, { maxEstimatedCost: 10 }, full).exceeded, true, "cost " + label);
+        assert.strictEqual(checkBudget(records, { maxEstimatedCost: 10 }).exceeded, true, "no pricing " + label);
+        assert.strictEqual(checkBudget(records, { maxTotalTokens: 1e9 }).exceeded, true, "tokens " + label);
+      }
+    }
+  });
+
+  it("NaN / Infinity / negative budget limits fail closed", () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, -1]) {
+      assert.strictEqual(checkBudget([usage()], { maxEstimatedCost: bad }, full).exceeded, true, "cost " + String(bad));
+      assert.strictEqual(checkBudget([usage()], { maxTotalTokens: bad }).exceeded, true, "tokens " + String(bad));
+      assert.strictEqual(checkBudget([], { maxEstimatedCost: bad }, full).exceeded, true, "empty " + String(bad));
+    }
+  });
+
+  it("NaN / Infinity / negative prices are rejected", () => {
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -2]) {
+      for (const field of ["inputPer1k", "outputPer1k", "totalPer1k"] as const) {
+        const pricing = { "a/m": { inputPer1k: 2, outputPer1k: 3, [field]: bad } };
+        const label = field + "=" + String(bad);
+        const result = checkBudget([usage()], { maxEstimatedCost: 10 }, pricing);
+        assert.strictEqual(result.exceeded, true, label);
+        assert.strictEqual(result.estimatedCost, undefined, label);
+        assert.strictEqual(result.costStatus, "unavailable", label);
+        assert.throws(() => estimateCost({ inputTokens: 1000 }, pricing["a/m"]), { name: "ValidationError" }, label);
+      }
+    }
+  });
+
+  it("over budget", () => {
+    const result = checkBudget([usage()], { maxEstimatedCost: 4 }, full);
+    assert.strictEqual(result.exceeded, true);
+    assert.deepStrictEqual(result.reasons, ["estimatedCost:5>4"]);
+  });
+
+  it("over budget on the priced part alone reports both reasons", () => {
+    const result = checkBudget([usage()], { maxEstimatedCost: 1 }, { "a/m": { inputPer1k: 2 } });
+    assert.deepStrictEqual(result.reasons, ["estimatedCost:2>1", "estimatedCost:incomplete"]);
+  });
+
+  it("exact budget boundary is not exceeded", () => {
+    const result = checkBudget([usage()], { maxEstimatedCost: 5, maxTotalTokens: 2000 }, full);
+    assert.strictEqual(result.exceeded, false);
+    assert.deepStrictEqual(result.reasons, []);
+  });
+
+  it("zero limit with no usage is not exceeded", () => {
+    assert.strictEqual(checkBudget([], { maxEstimatedCost: 0, maxTotalTokens: 0 }, full).exceeded, false);
+  });
+
+  it("overflowing totals fail closed even at a zero rate", () => {
+    const records = [usage({ totalTokens: 1e308 }), usage({ totalTokens: 1e308 })];
+    for (const rate of [0, 1]) {
+      const result = checkBudget(records, { maxEstimatedCost: 10 }, { "a/m": { totalPer1k: rate } });
+      assert.strictEqual(result.exceeded, true);
+      assert.strictEqual(result.costStatus, "unavailable");
+      assert.strictEqual(result.estimatedCost, undefined);
+    }
+  });
+
+  it("UsageTracker.check fails closed too", () => {
+    const tracker = new UsageTracker();
+    tracker.record(usage());
+    assert.strictEqual(tracker.check({ maxEstimatedCost: 10 }, {}).exceeded, true);
+  });
+});
