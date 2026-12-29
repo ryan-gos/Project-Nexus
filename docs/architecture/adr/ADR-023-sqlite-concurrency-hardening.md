@@ -81,12 +81,12 @@ exported names are added.
 - Callers that opt in can wait for a contended writer (`busyTimeoutMs`) and retry transient
   locks (`retries`/`retryDelayMs`); default behavior and error mapping are unchanged
   (`SQLITE_BUSY` still maps to `persistence-failed` with `cause`).
-- `resume()` is now snapshot-consistent on `SqliteDatabase` (single `BEGIN DEFERRED` read
-  transaction). Because `readTransaction` shares the per-connection `inTransaction` guard, two
-  *simultaneous* `resume()` calls on the same `SqliteDatabase` instance now reject the second as
-  `persistence-failed` (nested transaction), just like concurrent transactional writes already
-  did; separate connections are unaffected. Callers wanting concurrent reads on one instance
-  should use separate connections (one per store) or serialize calls.
+- `resume()` is snapshot-consistent on `SqliteDatabase` (single `BEGIN DEFERRED` read transaction).
+  External concurrent `transaction` and `readTransaction` calls on one instance wait in FIFO order
+  (ADR-038), so simultaneous `resume()` calls are serialized rather than rejected. Nested
+  transaction calls made within an active transaction context are still rejected with
+  `DatabaseError`. Separate connections remain independent; concurrent reads on one instance are
+  serialized.
 - On the default rollback journal, an active read transaction holds a SHARED lock briefly; a
   writer may see `SQLITE_BUSY` during that window, which is what the retry/busy-timeout options
   address. In WAL mode readers do not block writers and the snapshot is pinned.

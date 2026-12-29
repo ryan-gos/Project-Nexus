@@ -77,6 +77,37 @@ describe("SqliteDatabase — same-connection serialization", () => {
     await db.close();
   });
 
+  it("rolls back and releases queued work when COMMIT fails", async () => {
+    const db = await open();
+    await db.exec("PRAGMA foreign_keys = ON");
+    await db.exec(
+      "CREATE TABLE parent (id INTEGER PRIMARY KEY);" +
+        "CREATE TABLE child (parent_id INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED)",
+    );
+
+    const entered = deferred();
+    const gate = deferred();
+    const transaction = db.transaction(async (tx) => {
+      await tx.run("INSERT INTO child (parent_id) VALUES (?)", [999]);
+      entered.resolve();
+      await gate.promise;
+    });
+    await entered.promise;
+    const queued = insert(db, "after");
+    gate.resolve();
+
+    await assert.rejects(transaction, (error: unknown) => {
+      assert.ok(error instanceof DatabaseError);
+      assert.equal(error.details?.operation, "commit");
+      assert.match(error.message, /SQLite commit failed/);
+      return true;
+    });
+    await queued;
+    assert.deepEqual(await db.query("SELECT parent_id FROM child"), []);
+    assert.deepEqual(await values(db), ["after"]);
+    await db.close();
+  });
+
   it("releases the queue after a failed statement and a synchronous throw", async () => {
     const db = await open();
     const results = await Promise.allSettled([
