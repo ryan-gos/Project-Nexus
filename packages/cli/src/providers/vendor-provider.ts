@@ -5,6 +5,7 @@ import {
   type ProviderDescriptor,
   type ProviderFactory,
   type ProviderHealth,
+  type ProviderInvokeOptions,
   type ProviderMessage,
   type ProviderRequest,
   type ProviderResponse,
@@ -148,7 +149,34 @@ function mapToolCall(value: unknown): ToolCall | undefined {
   const argumentsValue = isRecord(functionValue) ? functionValue["arguments"] : undefined;
   if (!isNonEmptyString(id)) return undefined;
   if (!isNonEmptyString(name)) return undefined;
-  return { id, name, arguments: isRecord(argumentsValue) ? argumentsValue : {} };
+  return { id, name, arguments: parseToolArguments(name, argumentsValue) };
+}
+
+/** OpenAI sends arguments as a JSON string; some compatible gateways send an object. */
+function parseToolArguments(name: string, value: unknown): Record<string, unknown> {
+  if (value === undefined || value === "") return {};
+  let parsed: unknown = value;
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value) as unknown;
+    } catch (cause) {
+      throw throwProviderError(`Vendor provider returned invalid JSON arguments for tool "${name}"`, { cause });
+    }
+  }
+  if (!isRecord(parsed)) {
+    throw throwProviderError(`Vendor provider returned non-object arguments for tool "${name}"`, {});
+  }
+  return parsed;
+}
+
+function toolsBody(request: ProviderRequest): Record<string, unknown> {
+  if (request.tools === undefined || request.tools.length === 0) return {};
+  return {
+    tools: request.tools.map((tool) => ({
+      type: "function",
+      function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+    })),
+  };
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -177,9 +205,9 @@ async function requestJson<T>(options: VendorProviderOptions, path: string, init
   let response: Response;
   try {
     response = await fetchFn(url, {
+      ...init,
       method: init?.method ?? "GET",
       headers: { ...authHeaders(options), ...init?.headers },
-      ...init,
     });
   } catch (error) {
     throw throwProviderError(
@@ -208,9 +236,9 @@ async function requestStream(
   let response: Response;
   try {
     response = await fetchFn(url, {
+      ...init,
       method: "POST",
       headers: { ...authHeaders(options), ...init?.headers },
-      ...init,
     });
   } catch (error) {
     throw throwProviderError(
@@ -238,8 +266,8 @@ async function requestStream(
 function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
   const adapter: ProviderAdapter = {
     descriptor: vendorProviderDescriptor,
-    async listModels(): Promise<readonly ModelMetadata[]> {
-      const payload = await requestJson<{ data?: readonly unknown[] }>(options, "/models");
+    async listModels(callOptions?: { signal?: AbortSignal }): Promise<readonly ModelMetadata[]> {
+      const payload = await requestJson<{ data?: readonly unknown[] }>(options, "/models", { signal: callOptions?.signal });
       const data = Array.isArray(payload.data) ? payload.data : [];
       const models: ModelMetadata[] = [];
       for (const entry of data) {
@@ -264,7 +292,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
       }
       return models;
     },
-    async invoke(request: ProviderRequest): Promise<ProviderResponse> {
+    async invoke(request: ProviderRequest, callOptions?: ProviderInvokeOptions): Promise<ProviderResponse> {
       const body = {
         model: request.model.modelId,
         messages: request.messages.map((message) => {
@@ -276,6 +304,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
           return { role: "user", content };
         }),
         stream: false,
+        ...toolsBody(request),
       };
       const data = await requestJson<{
         choices?: readonly unknown[];
@@ -285,6 +314,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal: callOptions?.signal,
       });
       const choices = Array.isArray(data.choices) ? data.choices : [];
       let content = "";
@@ -317,7 +347,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
         ...(modelRef !== undefined ? { model: { providerId: VENDOR_PROVIDER_ID, modelId: modelRef } } : {}),
       };
     },
-    async *stream(request: ProviderRequest): AsyncIterable<ProviderStreamEvent> {
+    async *stream(request: ProviderRequest, callOptions?: ProviderInvokeOptions): AsyncIterable<ProviderStreamEvent> {
       const body = {
         model: request.model.modelId,
         messages: request.messages.map((message) => {
@@ -329,11 +359,13 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
           return { role: "user", content };
         }),
         stream: true,
+        ...toolsBody(request),
       };
       const stream = await requestStream(options, "/chat/completions", {
         headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
         body: JSON.stringify(body),
         method: "POST",
+        signal: callOptions?.signal,
       });
       const reader = stream.getReader();
       const decoder = new TextDecoder();

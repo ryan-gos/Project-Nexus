@@ -132,6 +132,33 @@ describe("vendor provider adapter", () => {
     assert.equal(headers.Authorization, "Bearer sk-test");
   });
 
+  it("keeps auth, forwards tools and signal, and parses string arguments on POST", async () => {
+    const recorded: RecordedCall[] = [];
+    const toolCall = { id: "c1", type: "function", function: { name: "weather", arguments: '{"city":"sh"}' } };
+    const fetch = makeFakeFetch(recorded, {
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      json: () => ({ choices: [{ finish_reason: "tool_calls", message: { tool_calls: [toolCall] } }] }),
+      body: sseBody([]),
+    });
+    const adapter = await createVendorProviderFactory({ apiKey: "sk-test", fetch }).create({}, makeContext());
+    const request: ProviderRequest = { ...REQUEST, tools: [{ name: "weather", parameters: { type: "object" } }] };
+    const { signal } = new AbortController();
+    const response = await adapter.invoke!(request, { signal });
+    for await (const event of adapter.stream!(request, { signal })) assert.ok(event);
+    assert.deepEqual(response.toolCalls?.[0]?.arguments, { city: "sh" });
+    assert.equal(recorded.length, 2);
+    for (const call of recorded) {
+      const headers = call.init?.headers as Record<string, string>;
+      assert.equal(headers.Authorization, "Bearer sk-test");
+      assert.equal(headers["Content-Type"], "application/json");
+      assert.equal(call.init?.signal, signal);
+      assert.equal(JSON.parse(String(call.init?.body)).tools[0].function.name, "weather");
+    }
+  });
+
   it("uses header auth type with custom header name", async () => {
     const recorded: RecordedCall[] = [];
     const fetch = makeFakeFetch(recorded, {
