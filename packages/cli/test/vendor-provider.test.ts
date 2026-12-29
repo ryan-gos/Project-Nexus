@@ -433,7 +433,11 @@ describe("vendor provider streaming tool calls", () => {
     JSON.stringify({ choices: [{ delta: { tool_calls: toolCalls }, finish_reason: finishReason }] });
   const finished = JSON.stringify({ choices: [{ delta: {}, finish_reason: "tool_calls" }] });
 
-  async function collect(text: string, chunkSize = text.length): Promise<ProviderStreamEvent[]> {
+  async function collect(
+    text: string,
+    chunkSize = text.length,
+    toolCallIdentity?: "incremental" | "repeated",
+  ): Promise<ProviderStreamEvent[]> {
     const bytes = new TextEncoder().encode(text);
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
@@ -442,7 +446,7 @@ describe("vendor provider streaming tool calls", () => {
       },
     });
     const fetch = makeFakeFetch([], { ok: true, status: 200, statusText: "OK", headers: {}, body });
-    const adapter = await createVendorProviderFactory({ fetch }).create({}, makeContext());
+    const adapter = await createVendorProviderFactory({ fetch, toolCallIdentity }).create({}, makeContext());
     const events: ProviderStreamEvent[] = [];
     for await (const event of adapter.stream!(REQUEST)) events.push(event);
     return events;
@@ -482,7 +486,7 @@ describe("vendor provider streaming tool calls", () => {
         frame([{ index: 1, id: "b", function: { name: "second", arguments: '{"n":' } }]),
         frame([{ index: 0, id: "a", function: { name: "first", arguments: '{"n":' } }]),
         frame([
-          { index: 1, id: "b", function: { name: "second", arguments: "2}" } },
+          { index: 1, function: { arguments: "2}" } },
           { index: 0, function: { arguments: "1}" } },
         ]),
         finished,
@@ -523,4 +527,69 @@ describe("vendor provider streaming tool calls", () => {
     const cut = `data: ${frame([{ index: 0, id: "a", function: { name: "f" } }])}\n\n`;
     await assert.rejects(collect(cut), /ended before its tool calls completed/);
   });
+
+  it("keeps equal adjacent fragments by default", async () => {
+    const part = frame([{ index: 0, id: "ha", function: { name: "ha" } }]);
+    const events = await collect(sse(part, part, finished));
+    assertCalls(events, [{ id: "haha", name: "haha", arguments: {} }]);
+  });
+
+  it("appends repeated full values by default and keeps one in repeated mode", async () => {
+    const part = (args: string): string =>
+      frame([{ index: 0, id: "call_1", function: { name: "weather", arguments: args } }]);
+    const text = sse(part('{"n":'), part("1}"), finished);
+    assertCalls(await collect(text), [{ id: "call_1call_1", name: "weatherweather", arguments: { n: 1 } }]);
+    assertCalls(await collect(text, text.length, "repeated"), [
+      { id: "call_1", name: "weather", arguments: { n: 1 } },
+    ]);
+  });
+
+  it("rejects a changed id or name in repeated mode", async () => {
+    for (const changed of [{ id: "b" }, { function: { name: "g" } }]) {
+      const text = sse(
+        frame([{ index: 0, id: "a", function: { name: "f" } }]),
+        frame([{ index: 0, ...changed }]),
+        finished,
+      );
+      await assert.rejects(collect(text, text.length, "repeated"), ProviderError);
+    }
+  });
+
+  it("rejects an unknown toolCallIdentity option", () => {
+    assert.throws(
+      () => createVendorProviderFactory({ toolCallIdentity: "auto" as "repeated" }),
+      /toolCallIdentity/,
+    );
+  });
+});
+
+describe("vendor provider invoke tool arguments", () => {
+  for (const [label, args, message] of [
+    ["invalid JSON", '{"city":', /invalid JSON arguments/],
+    ["a JSON array", "[1]", /non-object arguments/],
+    ["a JSON string", '"x"', /non-object arguments/],
+    ["a JSON number", "1", /non-object arguments/],
+    ["JSON null", "null", /non-object arguments/],
+  ] as const) {
+    it(`rejects ${label} with a ProviderError`, async () => {
+      const toolCall = { id: "c1", type: "function", function: { name: "f", arguments: args } };
+      const fetch = makeFakeFetch([], {
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        json: () => ({ choices: [{ finish_reason: "tool_calls", message: { tool_calls: [toolCall] } }] }),
+      });
+      const adapter = await createVendorProviderFactory({ fetch }).create({}, makeContext());
+      await assert.rejects(adapter.invoke!(REQUEST), (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.code, "NEXUS_PROVIDER");
+        assert.equal(error.retryable, false);
+        assert.equal(error.details?.category, "provider-failed");
+        assert.equal(error.details?.providerId, VENDOR_ID);
+        assert.match(error.message, message);
+        return true;
+      });
+    });
+  }
 });

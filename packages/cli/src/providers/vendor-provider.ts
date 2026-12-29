@@ -1,5 +1,6 @@
 import {
   ProviderError,
+  ValidationError,
   type ModelMetadata,
   type ProviderAdapter,
   type ProviderDescriptor,
@@ -26,6 +27,13 @@ const DEFAULT_HEADER_NAME = "Authorization";
 export type VendorAuthType = "header" | "bearer" | "none";
 
 export interface VendorProviderOptions {
+  /**
+   * How a gateway streams a tool call's `id` and `function.name` (never inferred from the data).
+   * - `"incremental"` (default): each non-empty value is a fragment and is appended.
+   * - `"repeated"`: each non-empty value is the complete value, possibly sent again on later
+   *   chunks; a value that differs from the first one is a protocol error.
+   */
+  toolCallIdentity?: "incremental" | "repeated";
   baseUrl?: string;
   apiKey?: string;
   modelCatalog?: readonly string[];
@@ -186,24 +194,31 @@ interface PendingToolCall {
   argumentsObject?: unknown;
 }
 
-/** Appends an id/name fragment; a gateway repeating the full value on every chunk is ignored. */
-function appendIdentity(current: string, fragment: unknown): string {
-  if (typeof fragment !== "string" || fragment === current) return current;
-  return current + fragment;
+function appendIdentity(current: string, fragment: unknown, mode: NonNullable<VendorProviderOptions["toolCallIdentity"]>): string {
+  if (typeof fragment !== "string" || fragment === "") return current;
+  if (mode === "incremental" || current === "") return current + fragment;
+  if (fragment !== current) {
+    throw throwProviderError("Vendor provider stream changed a tool call id or name in repeated mode", {});
+  }
+  return current;
 }
 
 /** Folds one `delta.tool_calls` array into the calls pending for this stream, keyed by index. */
-function accumulateToolCalls(pending: Map<number, PendingToolCall>, value: unknown): void {
+function accumulateToolCalls(
+  pending: Map<number, PendingToolCall>,
+  value: unknown,
+  mode: NonNullable<VendorProviderOptions["toolCallIdentity"]>,
+): void {
   if (!Array.isArray(value)) return;
   value.forEach((entry: unknown, position) => {
     if (!isRecord(entry)) return;
     const index = typeof entry["index"] === "number" ? entry["index"] : position;
     const call = pending.get(index) ?? { id: "", name: "", argumentsText: "" };
     pending.set(index, call);
-    call.id = appendIdentity(call.id, entry["id"]);
+    call.id = appendIdentity(call.id, entry["id"], mode);
     const fn = entry["function"];
     if (!isRecord(fn)) return;
-    call.name = appendIdentity(call.name, fn["name"]);
+    call.name = appendIdentity(call.name, fn["name"], mode);
     const args = fn["arguments"];
     if (typeof args === "string") call.argumentsText += args;
     else if (args !== undefined && args !== null) call.argumentsObject = args;
@@ -479,7 +494,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
                 yield { type: "delta", text: delta["content"] as string };
               }
             }
-            if (isRecord(delta)) accumulateToolCalls(pendingToolCalls, delta["tool_calls"]);
+            if (isRecord(delta)) accumulateToolCalls(pendingToolCalls, delta["tool_calls"], options.toolCallIdentity ?? "incremental");
             if (typeof finishReason === "string" && finishReason.length > 0) {
               finishSeen = true;
               streamedFinishReason = mapFinishReason(finishReason);
@@ -521,6 +536,12 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
 
 /** Creates a `ProviderFactory` for a vendor-shaped OpenAI-compatible provider. */
 export function createVendorProviderFactory(options: VendorProviderOptions = {}): ProviderFactory {
+  const identity: unknown = options.toolCallIdentity;
+  if (identity !== undefined && identity !== "incremental" && identity !== "repeated") {
+    throw new ValidationError('Vendor provider option "toolCallIdentity" must be "incremental" or "repeated"', {
+      details: { option: "toolCallIdentity", value: identity },
+    });
+  }
   return {
     providerId: VENDOR_PROVIDER_ID,
     create(): ProviderAdapter {
