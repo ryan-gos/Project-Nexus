@@ -505,6 +505,37 @@ describe("vendor provider streaming tool calls", () => {
     }
   });
 
+  it("defaults missing arguments to an empty object", async () => {
+    const events = await collect(sse(frame([{ index: 0, id: "a", function: { name: "f" } }]), finished));
+    assertCalls(events, [{ id: "a", name: "f", arguments: {} }]);
+  });
+
+  it("rejects explicit null arguments as a non-object", async () => {
+    const text = sse(frame([{ index: 0, id: "a", function: { name: "f", arguments: null } }]), finished);
+    await assert.rejects(collect(text), (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.details?.category, "provider-failed");
+      assert.equal(error.details?.providerId, VENDOR_ID);
+      assert.equal(error.retryable, false);
+      assert.match(error.message, /non-object arguments/);
+      return true;
+    });
+  });
+
+  it("preserves native object arguments", async () => {
+    const events = await collect(
+      sse(frame([{ index: 0, id: "a", function: { name: "f", arguments: { city: "Paris" } } }]), finished),
+    );
+    assertCalls(events, [{ id: "a", name: "f", arguments: { city: "Paris" } }]);
+  });
+
+  it("parses valid JSON string arguments", async () => {
+    const events = await collect(
+      sse(frame([{ index: 0, id: "a", function: { name: "f", arguments: '{"city":"Paris"}' } }]), finished),
+    );
+    assertCalls(events, [{ id: "a", name: "f", arguments: { city: "Paris" } }]);
+  });
+
   for (const [label, args, message] of [
     ["invalid JSON", '{"city":', /invalid JSON arguments/],
     ["a non-object", "[1]", /non-object arguments/],

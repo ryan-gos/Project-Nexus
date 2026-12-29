@@ -192,6 +192,7 @@ interface PendingToolCall {
   name: string;
   argumentsText: string;
   argumentsObject?: unknown;
+  hasArgumentsObject: boolean;
 }
 
 function appendIdentity(current: string, fragment: unknown, mode: NonNullable<VendorProviderOptions["toolCallIdentity"]>): string {
@@ -213,7 +214,7 @@ function accumulateToolCalls(
   value.forEach((entry: unknown, position) => {
     if (!isRecord(entry)) return;
     const index = typeof entry["index"] === "number" ? entry["index"] : position;
-    const call = pending.get(index) ?? { id: "", name: "", argumentsText: "" };
+    const call = pending.get(index) ?? { id: "", name: "", argumentsText: "", hasArgumentsObject: false };
     pending.set(index, call);
     call.id = appendIdentity(call.id, entry["id"], mode);
     const fn = entry["function"];
@@ -221,7 +222,10 @@ function accumulateToolCalls(
     call.name = appendIdentity(call.name, fn["name"], mode);
     const args = fn["arguments"];
     if (typeof args === "string") call.argumentsText += args;
-    else if (args !== undefined && args !== null) call.argumentsObject = args;
+    else if (args !== undefined) {
+      call.argumentsObject = args;
+      call.hasArgumentsObject = true;
+    }
   });
 }
 
@@ -233,7 +237,7 @@ function completeToolCalls(pending: Map<number, PendingToolCall>): ToolCall[] {
       if (!isNonEmptyString(call.id) || !isNonEmptyString(call.name)) {
         throw throwProviderError(`Vendor provider stream tool call ${index} is missing an id or name`, {});
       }
-      const raw = call.argumentsObject ?? call.argumentsText;
+      const raw = call.hasArgumentsObject ? call.argumentsObject : call.argumentsText;
       return { id: call.id, name: call.name, arguments: parseToolArguments(call.name, raw) };
     });
 }
