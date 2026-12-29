@@ -41,6 +41,7 @@ ADRs record accepted architecture decisions for Project Nexus. The Wave 01 basel
 | ADR-031 | Provider adapter conformance kit and recorded fixtures | — (Wave 04) | Accepted |
 | ADR-032 | Optimistic session revision (0003_session_revisions) | — (Wave 04) | Accepted |
 | ADR-037 | OmniRoute skill adapter and Nexus tool registry | — (Wave 05) | Accepted |
+| ADR-038 | Serialize operations on one SQLite connection | — (Wave 05) | Accepted |
 
 Rules:
 

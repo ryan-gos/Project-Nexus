@@ -65,7 +65,7 @@ export interface Database {
 ```
 
 - `SqliteDatabase({ location })` uses built-in `node:sqlite` (`DatabaseSync`); `location` defaults to `:memory:`; parent directories are created for file paths. Booleans are bound as `1`/`0`; rows are returned as plain objects.
-- Transactions use `BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK`; nested transactions throw `DatabaseError`; failures rethrow the original error after rollback.
+- Transactions use `BEGIN IMMEDIATE` / `COMMIT` / `ROLLBACK`; operations on one instance are serialized and concurrent transactions queue (ADR-038); nested transactions throw `DatabaseError`; failures rethrow the original error after rollback.
 - All driver failures are wrapped as `DatabaseError` (`NEXUS_DATABASE`) with `operation` and `sql` in `details`.
 - Modules must depend on the `Database` interface, not on `SqliteDatabase`.
 
