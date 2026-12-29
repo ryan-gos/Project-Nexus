@@ -427,3 +427,100 @@ describe("vendor provider adapter", () => {
     assert.equal(report.checks.every((c) => c.ok), true);
   });
 });
+
+describe("vendor provider streaming tool calls", () => {
+  const frame = (toolCalls: unknown[], finishReason: string | null = null): string =>
+    JSON.stringify({ choices: [{ delta: { tool_calls: toolCalls }, finish_reason: finishReason }] });
+  const finished = JSON.stringify({ choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+
+  async function collect(text: string, chunkSize = text.length): Promise<ProviderStreamEvent[]> {
+    const bytes = new TextEncoder().encode(text);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let at = 0; at < bytes.length; at += chunkSize) controller.enqueue(bytes.slice(at, at + chunkSize));
+        controller.close();
+      },
+    });
+    const fetch = makeFakeFetch([], { ok: true, status: 200, statusText: "OK", headers: {}, body });
+    const adapter = await createVendorProviderFactory({ fetch }).create({}, makeContext());
+    const events: ProviderStreamEvent[] = [];
+    for await (const event of adapter.stream!(REQUEST)) events.push(event);
+    return events;
+  }
+
+  const sse = (...frames: string[]): string => [...frames, "[DONE]"].map((data) => `data: ${data}\n\n`).join("");
+
+  function assertCalls(events: ProviderStreamEvent[], expected: unknown[]): void {
+    assert.deepEqual(
+      events.flatMap((event) => (event.type === "tool-call" ? [event.toolCall] : [])),
+      expected,
+    );
+    const done = events.filter((event) => event.type === "done");
+    assert.equal(done.length, 1);
+    assert.equal(events.at(-1), done[0]);
+    assert.equal(done[0]?.type === "done" && done[0].response.finishReason, "tool-calls");
+    assert.deepEqual(done[0]?.type === "done" && done[0].response.toolCalls, expected);
+  }
+
+  it("joins fragmented ids, names and arguments, including empty fragments", async () => {
+    const events = await collect(
+      sse(
+        frame([{ index: 0, id: "call_", function: { name: "get_", arguments: "" } }]),
+        frame([{ index: 0, id: "1", function: { name: "weather", arguments: '{"ci' } }]),
+        frame([{ index: 0, id: "", function: { name: "", arguments: "" } }]),
+        frame([{ index: 0, function: { arguments: 'ty":"上海"}' } }]),
+        finished,
+      ),
+      7,
+    );
+    assertCalls(events, [{ id: "call_1", name: "get_weather", arguments: { city: "上海" } }]);
+  });
+
+  it("keeps interleaved parallel calls apart and emits them in index order", async () => {
+    const events = await collect(
+      sse(
+        frame([{ index: 1, id: "b", function: { name: "second", arguments: '{"n":' } }]),
+        frame([{ index: 0, id: "a", function: { name: "first", arguments: '{"n":' } }]),
+        frame([
+          { index: 1, id: "b", function: { name: "second", arguments: "2}" } },
+          { index: 0, function: { arguments: "1}" } },
+        ]),
+        finished,
+      ),
+    );
+    assertCalls(events, [
+      { id: "a", name: "first", arguments: { n: 1 } },
+      { id: "b", name: "second", arguments: { n: 2 } },
+    ]);
+  });
+
+  it("handles a final line without a newline, with and without [DONE]", async () => {
+    const call = frame([{ index: 0, id: "a", function: { name: "f", arguments: "{}" } }], "tool_calls");
+    for (const text of [`data: ${call}`, `data: ${call}\n\ndata: [DONE]`]) {
+      assertCalls(await collect(text, 5), [{ id: "a", name: "f", arguments: {} }]);
+    }
+  });
+
+  for (const [label, args, message] of [
+    ["invalid JSON", '{"city":', /invalid JSON arguments/],
+    ["a non-object", "[1]", /non-object arguments/],
+  ] as const) {
+    it(`rejects ${label} arguments before emitting any call`, async () => {
+      const text = sse(
+        frame([
+          { index: 0, id: "a", function: { name: "ok", arguments: "{}" } },
+          { index: 1, id: "b", function: { name: "bad", arguments: args } },
+        ]),
+        finished,
+      );
+      await assert.rejects(collect(text), (error: unknown) => error instanceof ProviderError && message.test(error.message));
+    });
+  }
+
+  it("rejects a call with no id and a stream cut off before the call completed", async () => {
+    const noId = sse(frame([{ index: 0, function: { name: "f", arguments: "{}" } }]), finished);
+    await assert.rejects(collect(noId), /missing an id or name/);
+    const cut = `data: ${frame([{ index: 0, id: "a", function: { name: "f" } }])}\n\n`;
+    await assert.rejects(collect(cut), /ended before its tool calls completed/);
+  });
+});

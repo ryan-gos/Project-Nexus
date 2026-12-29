@@ -179,6 +179,50 @@ function toolsBody(request: ProviderRequest): Record<string, unknown> {
   };
 }
 
+interface PendingToolCall {
+  id: string;
+  name: string;
+  argumentsText: string;
+  argumentsObject?: unknown;
+}
+
+/** Appends an id/name fragment; a gateway repeating the full value on every chunk is ignored. */
+function appendIdentity(current: string, fragment: unknown): string {
+  if (typeof fragment !== "string" || fragment === current) return current;
+  return current + fragment;
+}
+
+/** Folds one `delta.tool_calls` array into the calls pending for this stream, keyed by index. */
+function accumulateToolCalls(pending: Map<number, PendingToolCall>, value: unknown): void {
+  if (!Array.isArray(value)) return;
+  value.forEach((entry: unknown, position) => {
+    if (!isRecord(entry)) return;
+    const index = typeof entry["index"] === "number" ? entry["index"] : position;
+    const call = pending.get(index) ?? { id: "", name: "", argumentsText: "" };
+    pending.set(index, call);
+    call.id = appendIdentity(call.id, entry["id"]);
+    const fn = entry["function"];
+    if (!isRecord(fn)) return;
+    call.name = appendIdentity(call.name, fn["name"]);
+    const args = fn["arguments"];
+    if (typeof args === "string") call.argumentsText += args;
+    else if (args !== undefined && args !== null) call.argumentsObject = args;
+  });
+}
+
+/** Validates every pending call before any is emitted, in index order. */
+function completeToolCalls(pending: Map<number, PendingToolCall>): ToolCall[] {
+  return [...pending]
+    .sort(([left], [right]) => left - right)
+    .map(([index, call]) => {
+      if (!isNonEmptyString(call.id) || !isNonEmptyString(call.name)) {
+        throw throwProviderError(`Vendor provider stream tool call ${index} is missing an id or name`, {});
+      }
+      const raw = call.argumentsObject ?? call.argumentsText;
+      return { id: call.id, name: call.name, arguments: parseToolArguments(call.name, raw) };
+    });
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
 }
@@ -371,17 +415,35 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
       const decoder = new TextDecoder();
       let buffer = "";
       let doneSent = false;
+      let finishSeen = false;
+      const pendingToolCalls = new Map<number, PendingToolCall>();
       let startSent = false;
       let streamedContent = "";
       let streamedFinishReason: ProviderFinishReason = "stop";
       let streamedUsage: ProviderTokenUsage | undefined;
       let streamedModel: { providerId: string; modelId: string } | undefined;
       const modelRef = { providerId: VENDOR_PROVIDER_ID, modelId: request.model.modelId };
+      function* finish(): Generator<ProviderStreamEvent> {
+        if (doneSent) return;
+        doneSent = true;
+        const toolCalls = completeToolCalls(pendingToolCalls);
+        for (const toolCall of toolCalls) yield { type: "tool-call", toolCall };
+        yield {
+          type: "done",
+          response: {
+            content: streamedContent,
+            finishReason: streamedFinishReason,
+            ...(toolCalls.length > 0 ? { toolCalls } : {}),
+            ...(streamedUsage !== undefined ? { usage: streamedUsage } : {}),
+            ...(streamedModel !== undefined ? { model: streamedModel } : {}),
+          },
+        };
+      }
       try {
         while (true) {
           const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
+          // Terminate a final line that arrived without a newline.
+          buffer += done ? `${decoder.decode()}\n` : decoder.decode(value, { stream: true });
           let newlineIndex: number;
           while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
             const line = buffer.slice(0, newlineIndex);
@@ -390,20 +452,10 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
             if (!trimmed.startsWith("data:")) continue;
             const data = trimmed.slice(5).trim();
             if (data === "[DONE]") {
-              if (!doneSent) {
-                yield {
-                  type: "done",
-                  response: {
-                    content: streamedContent,
-                    finishReason: streamedFinishReason,
-                    ...(streamedUsage !== undefined ? { usage: streamedUsage } : {}),
-                    ...(streamedModel !== undefined ? { model: streamedModel } : {}),
-                  },
-                };
-                doneSent = true;
-              }
+              yield* finish();
               continue;
             }
+            if (doneSent) continue;
             let parsed: unknown;
             try {
               parsed = JSON.parse(data);
@@ -427,7 +479,9 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
                 yield { type: "delta", text: delta["content"] as string };
               }
             }
+            if (isRecord(delta)) accumulateToolCalls(pendingToolCalls, delta["tool_calls"]);
             if (typeof finishReason === "string" && finishReason.length > 0) {
+              finishSeen = true;
               streamedFinishReason = mapFinishReason(finishReason);
             }
             if (isRecord(parsed["usage"]) && streamedUsage === undefined) {
@@ -437,18 +491,12 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
               streamedModel = { providerId: VENDOR_PROVIDER_ID, modelId: parsed["model"] as string };
             }
           }
+          if (done) break;
         }
-        if (!doneSent) {
-          yield {
-            type: "done",
-            response: {
-              content: streamedContent,
-              finishReason: streamedFinishReason,
-              ...(streamedUsage !== undefined ? { usage: streamedUsage } : {}),
-              ...(streamedModel !== undefined ? { model: streamedModel } : {}),
-            },
-          };
+        if (!doneSent && !finishSeen && pendingToolCalls.size > 0) {
+          throw throwProviderError("Vendor provider stream ended before its tool calls completed", {});
         }
+        yield* finish();
       } finally {
         try {
           reader.releaseLock();
