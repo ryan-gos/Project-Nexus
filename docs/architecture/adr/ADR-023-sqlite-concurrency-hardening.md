@@ -1,6 +1,6 @@
 # ADR-023: SQLite concurrency hardening (busy timeout, busy retry, read-transaction snapshot)
 
-- **Status:** Accepted
+- **Status:** Accepted (rejection of concurrent transactions on one instance superseded by ADR-038)
 - **Date:** 2026-12-26
 - **Wave:** 02-D (Platform Core)
 - **Relates to:** ADR-018 (SQLite session store), ADR-015 (session runtime foundation), ADR-003 (SQLite behind `Database`)

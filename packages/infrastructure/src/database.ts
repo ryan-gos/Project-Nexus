@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -46,12 +47,26 @@ export interface SqliteDatabaseOptions {
   foreignKeys?: boolean;
 }
 
+/** Marks the async context of one transaction callback; `active` drops before COMMIT/ROLLBACK. */
+interface TransactionScope {
+  active: boolean;
+}
+
+/**
+ * One SQLite connection. Operations issued on the same instance run one at a time in call order,
+ * and a transaction holds the connection until it commits or rolls back (ADR-038).
+ *
+ * Calls made from inside a transaction callback (through `tx` or the instance itself) join that
+ * transaction. A callback must not await work on this instance that was started from outside it:
+ * that work is queued behind the transaction and neither side can finish.
+ */
 export class SqliteDatabase implements Database {
   readonly dialect = "sqlite";
   readonly location: string;
   private readonly handle: DatabaseSync;
-  private inTransaction = false;
-  private closed = false;
+  private readonly scopes = new AsyncLocalStorage<TransactionScope>();
+  private queue: Promise<unknown> = Promise.resolve();
+  private closing: Promise<void> | undefined;
 
   constructor(options: SqliteDatabaseOptions = {}) {
     const busyTimeoutMs = options.busyTimeoutMs;
@@ -99,7 +114,123 @@ export class SqliteDatabase implements Database {
   }
 
   async exec(sql: string): Promise<void> {
+    return this.schedule(() => this.execNow(sql));
+  }
+
+  async query<T extends Record<string, unknown> = Record<string, unknown>>(
+    sql: string,
+    params: SqlParams = [],
+  ): Promise<T[]> {
+    const bound = snapshotParams(params);
+    return this.schedule(() => this.queryNow<T>(sql, bound));
+  }
+
+  async run(sql: string, params: SqlParams = []): Promise<QueryExecutionResult> {
+    const bound = snapshotParams(params);
+    return this.schedule(() => this.runNow(sql, bound));
+  }
+
+  async transaction<T>(work: (tx: Database) => T | Promise<T>): Promise<T> {
+    return this.begin("BEGIN IMMEDIATE", work);
+  }
+
+  /**
+   * Runs `work` inside a deferred transaction (`BEGIN DEFERRED`), giving multi-statement
+   * reads a single consistent snapshot. Queues and rejects nesting like `transaction`.
+   */
+  async readTransaction<T>(work: (tx: Database) => T | Promise<T>): Promise<T> {
+    return this.begin("BEGIN DEFERRED", work);
+  }
+
+  /** Waits for operations already issued, then closes. Later calls on the instance are rejected. */
+  async close(): Promise<void> {
+    if (this.scopes.getStore()?.active === true) {
+      throw new DatabaseError("Cannot close the database from inside a transaction");
+    }
+    if (this.closing !== undefined) return this.closing;
+    this.closing = this.enqueue(() => {
+      try {
+        this.handle.close();
+      } catch (error) {
+        throw this.wrap("close", error);
+      }
+    });
+    return this.closing;
+  }
+
+  /** Runs inline when called from the active transaction, otherwise waits for its turn. */
+  private async schedule<T>(operation: () => T): Promise<T> {
+    if (this.scopes.getStore()?.active === true) return operation();
     this.ensureOpen();
+    return this.enqueue(operation);
+  }
+
+  private enqueue<T>(job: () => T | Promise<T>): Promise<T> {
+    const result = this.queue.then(job);
+    this.queue = result.catch(() => undefined);
+    return result;
+  }
+
+  private async begin<T>(statement: string, work: (tx: Database) => T | Promise<T>): Promise<T> {
+    if (this.scopes.getStore()?.active === true) {
+      throw new DatabaseError("Nested transactions are not supported by SqliteDatabase");
+    }
+    this.ensureOpen();
+    return this.enqueue(async () => {
+      try {
+        this.handle.exec(statement);
+      } catch (error) {
+        throw this.wrap("begin", error);
+      }
+      const scope: TransactionScope = { active: true };
+      try {
+        let result: T;
+        try {
+          result = await this.scopes.run(scope, async () => work(this.transactionHandle(scope)));
+        } finally {
+          scope.active = false;
+        }
+        try {
+          this.handle.exec("COMMIT");
+        } catch (error) {
+          throw this.wrap("commit", error);
+        }
+        return result;
+      } catch (error) {
+        try {
+          this.handle.exec("ROLLBACK");
+        } catch {
+          // The original error is more useful than a secondary rollback failure.
+        }
+        throw error instanceof Error ? error : new DatabaseError(String(error), { cause: error });
+      }
+    });
+  }
+
+  private transactionHandle(scope: TransactionScope): Database {
+    const inside = <T>(operation: () => T): T => {
+      if (!scope.active) throw new DatabaseError("Transaction handle is no longer active");
+      return operation();
+    };
+    const nested = async (): Promise<never> =>
+      inside(() => {
+        throw new DatabaseError("Nested transactions are not supported by SqliteDatabase");
+      });
+    return {
+      dialect: this.dialect,
+      exec: async (sql) => inside(() => this.execNow(sql)),
+      query: async <T extends Record<string, unknown>>(sql: string, params: SqlParams = []) =>
+        inside(() => this.queryNow<T>(sql, params)),
+      run: async (sql, params = []) => inside(() => this.runNow(sql, params)),
+      transaction: nested,
+      readTransaction: nested,
+      close: async () => {
+        throw new DatabaseError("Cannot close the database from a transaction handle");
+      },
+    };
+  }
+
+  private execNow(sql: string): void {
     try {
       this.handle.exec(sql);
     } catch (error) {
@@ -107,11 +238,7 @@ export class SqliteDatabase implements Database {
     }
   }
 
-  async query<T extends Record<string, unknown> = Record<string, unknown>>(
-    sql: string,
-    params: SqlParams = [],
-  ): Promise<T[]> {
-    this.ensureOpen();
+  private queryNow<T extends Record<string, unknown>>(sql: string, params: SqlParams): T[] {
     try {
       const statement = this.handle.prepare(sql);
       const rows = statement.all(...toDriverParams(params));
@@ -121,8 +248,7 @@ export class SqliteDatabase implements Database {
     }
   }
 
-  async run(sql: string, params: SqlParams = []): Promise<QueryExecutionResult> {
-    this.ensureOpen();
+  private runNow(sql: string, params: SqlParams): QueryExecutionResult {
     try {
       const statement = this.handle.prepare(sql);
       const result = statement.run(...toDriverParams(params));
@@ -135,89 +261,8 @@ export class SqliteDatabase implements Database {
     }
   }
 
-  async transaction<T>(work: (tx: Database) => T | Promise<T>): Promise<T> {
-    this.ensureOpen();
-    if (this.inTransaction) {
-      throw new DatabaseError("Nested transactions are not supported by SqliteDatabase");
-    }
-    this.inTransaction = true;
-    try {
-      try {
-        this.handle.exec("BEGIN IMMEDIATE");
-      } catch (error) {
-        throw this.wrap("begin", error);
-      }
-      const result = await work(this);
-      try {
-        this.handle.exec("COMMIT");
-      } catch (error) {
-        throw this.wrap("commit", error);
-      }
-      return result;
-    } catch (error) {
-      try {
-        this.handle.exec("ROLLBACK");
-      } catch {
-        // The original error is more useful than a secondary rollback failure.
-      }
-      throw error instanceof Error ? error : new DatabaseError(String(error), { cause: error });
-    } finally {
-      this.inTransaction = false;
-    }
-  }
-
-  /**
-   * Runs `work` inside a deferred transaction (`BEGIN DEFERRED`), giving multi-statement
-   * reads a single consistent snapshot. Shares the nested-transaction guard with
-   * `transaction` (one active transaction per connection instance).
-   */
-  async readTransaction<T>(work: (tx: Database) => T | Promise<T>): Promise<T> {
-    this.ensureOpen();
-    if (this.inTransaction) {
-      throw new DatabaseError("Nested transactions are not supported by SqliteDatabase");
-    }
-    this.inTransaction = true;
-    let began = false;
-    try {
-      try {
-        this.handle.exec("BEGIN DEFERRED");
-        began = true;
-      } catch (error) {
-        throw this.wrap("begin", error);
-      }
-      const result = await work(this);
-      try {
-        this.handle.exec("COMMIT");
-      } catch (error) {
-        throw this.wrap("commit", error);
-      }
-      return result;
-    } catch (error) {
-      if (began) {
-        try {
-          this.handle.exec("ROLLBACK");
-        } catch {
-          // The original error is more useful than a secondary rollback failure.
-        }
-      }
-      throw error instanceof Error ? error : new DatabaseError(String(error), { cause: error });
-    } finally {
-      this.inTransaction = false;
-    }
-  }
-
-  async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    try {
-      this.handle.close();
-    } catch (error) {
-      throw this.wrap("close", error);
-    }
-  }
-
   private ensureOpen(): void {
-    if (this.closed) throw new DatabaseError("Database connection is closed");
+    if (this.closing !== undefined) throw new DatabaseError("Database connection is closed");
   }
 
   private wrap(operation: string, error: unknown, sql?: string): DatabaseError {
@@ -227,6 +272,11 @@ export class SqliteDatabase implements Database {
       details: sql === undefined ? { operation } : { operation, sql },
     });
   }
+}
+
+/** Copies parameters at call time: a queued statement must not see later caller mutation. */
+function snapshotParams(params: SqlParams): SqlParams {
+  return params.map((value) => (value instanceof Uint8Array ? new Uint8Array(value) : value));
 }
 
 function toDriverParams(params: SqlParams): (string | number | bigint | null | Uint8Array)[] {
