@@ -261,6 +261,29 @@ function throwProviderError(
   });
 }
 
+function cancelledError(signal: AbortSignal): ProviderError {
+  return throwProviderError("Vendor provider stream was cancelled", { category: "cancelled", cause: signal.reason });
+}
+
+/** Parses one SSE `data:` payload, rejecting corrupt JSON and in-band error objects. */
+function parseStreamData(data: string): unknown {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data) as unknown;
+  } catch (cause) {
+    throw throwProviderError("Vendor provider stream sent invalid JSON", { cause });
+  }
+  if (isRecord(parsed) && parsed["error"] !== undefined && parsed["error"] !== null) {
+    const error = parsed["error"];
+    const message = isRecord(error) ? error["message"] : error;
+    throw throwProviderError(
+      `Vendor provider stream reported an error${isNonEmptyString(message) ? `: ${message}` : ""}`,
+      { cause: error },
+    );
+  }
+  return parsed;
+}
+
 async function requestJson<T>(options: VendorProviderOptions, path: string, init?: RequestInit): Promise<T> {
   const base = resolveBaseUrl(options);
   const url = buildUrl(base, path);
@@ -424,16 +447,26 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
         stream: true,
         ...toolsBody(request),
       };
-      const stream = await requestStream(options, "/chat/completions", {
-        headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
-        body: JSON.stringify(body),
-        method: "POST",
-        signal: callOptions?.signal,
-      });
+      const signal = callOptions?.signal;
+      const throwIfAborted = (): void => {
+        if (signal?.aborted === true) throw cancelledError(signal);
+      };
+      throwIfAborted();
+      let stream: ReadableStream<Uint8Array>;
+      try {
+        stream = await requestStream(options, "/chat/completions", {
+          headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
+          body: JSON.stringify(body),
+          method: "POST",
+          signal,
+        });
+      } catch (error) {
+        throwIfAborted();
+        throw error;
+      }
       const reader = stream.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-      let doneSent = false;
       let finishSeen = false;
       const pendingToolCalls = new Map<number, PendingToolCall>();
       let startSent = false;
@@ -443,10 +476,12 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
       let streamedModel: { providerId: string; modelId: string } | undefined;
       const modelRef = { providerId: VENDOR_PROVIDER_ID, modelId: request.model.modelId };
       function* finish(): Generator<ProviderStreamEvent> {
-        if (doneSent) return;
-        doneSent = true;
         const toolCalls = completeToolCalls(pendingToolCalls);
-        for (const toolCall of toolCalls) yield { type: "tool-call", toolCall };
+        for (const toolCall of toolCalls) {
+          throwIfAborted();
+          yield { type: "tool-call", toolCall };
+        }
+        throwIfAborted();
         yield {
           type: "done",
           response: {
@@ -458,29 +493,36 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
           },
         };
       }
+      // Cancelling settles a pending read even when the body is not tied to the signal.
+      const cancelReader = (): void => {
+        void reader.cancel(signal?.reason).catch(() => undefined);
+      };
+      signal?.addEventListener("abort", cancelReader, { once: true });
       try {
+        // The request may have been aborted after the response arrived but before the listener.
+        throwIfAborted();
         while (true) {
-          const { value, done } = await reader.read();
+          const { value, done } = await reader.read().catch((cause: unknown) => {
+            throwIfAborted();
+            throw throwProviderError("Vendor provider stream read failed", { cause });
+          });
+          throwIfAborted();
           // Terminate a final line that arrived without a newline.
           buffer += done ? `${decoder.decode()}\n` : decoder.decode(value, { stream: true });
           let newlineIndex: number;
           while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
+            throwIfAborted();
             const line = buffer.slice(0, newlineIndex);
             buffer = buffer.slice(newlineIndex + 1);
             const trimmed = line.trim();
             if (!trimmed.startsWith("data:")) continue;
             const data = trimmed.slice(5).trim();
+            if (data === "") continue;
             if (data === "[DONE]") {
               yield* finish();
-              continue;
+              return;
             }
-            if (doneSent) continue;
-            let parsed: unknown;
-            try {
-              parsed = JSON.parse(data);
-            } catch {
-              continue;
-            }
+            const parsed = parseStreamData(data);
             if (!isRecord(parsed)) continue;
             const choices = parsed["choices"];
             if (!Array.isArray(choices) || choices.length === 0) continue;
@@ -512,11 +554,16 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
           }
           if (done) break;
         }
-        if (!doneSent && !finishSeen && pendingToolCalls.size > 0) {
-          throw throwProviderError("Vendor provider stream ended before its tool calls completed", {});
+        // Without [DONE], only a finish_reason shows that the response was not cut off.
+        if (!finishSeen) {
+          const missing = pendingToolCalls.size > 0 ? "its tool calls completed" : "a completion signal";
+          throw throwProviderError(`Vendor provider stream ended before ${missing}`, {});
         }
         yield* finish();
       } finally {
+        signal?.removeEventListener("abort", cancelReader);
+        // Not awaited: an underlying source that never settles its cancel must not hang the consumer.
+        cancelReader();
         try {
           reader.releaseLock();
         } catch {

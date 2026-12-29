@@ -7,7 +7,14 @@ import {
   type ProviderRequest,
   type ProviderStreamEvent,
 } from "@nexus/contracts";
-import { ConfigService, EventBus, checkProviderAdapter, ProviderConformanceCheckIds, type ConformanceReport } from "@nexus/core";
+import {
+  ConfigService,
+  EventBus,
+  checkProviderAdapter,
+  collectProviderStream,
+  ProviderConformanceCheckIds,
+  type ConformanceReport,
+} from "@nexus/core";
 import { createLogger } from "@nexus/infrastructure";
 import { createVendorProviderFactory } from "../dist/providers/vendor-provider.js";
 
@@ -623,4 +630,306 @@ describe("vendor provider invoke tool arguments", () => {
       });
     });
   }
+});
+
+describe("vendor provider stream integrity", () => {
+  const encoder = new TextEncoder();
+  const textFrame = (content: string, finishReason: string | null = null): string =>
+    `data: ${JSON.stringify({ choices: [{ delta: { content }, finish_reason: finishReason }] })}\n\n`;
+  const DONE = "data: [DONE]\n\n";
+
+  interface Probe {
+    body: ReadableStream<Uint8Array>;
+    cancelled: () => boolean;
+  }
+
+  /** A body that serves `text`, then closes, errors or (with "open") stays pending forever. */
+  function probe(text: string, ending: "close" | "open" | Error = "close"): Probe {
+    let cancelled = false;
+    let served = false;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (!served) {
+            served = true;
+            if (text !== "") {
+              controller.enqueue(encoder.encode(text));
+              return;
+            }
+          }
+          if (ending === "close") controller.close();
+          else if (ending === "open") return new Promise<void>(() => undefined);
+          else controller.error(ending);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    return { body, cancelled: () => cancelled };
+  }
+
+  async function adapterFor(body: ReadableStream<Uint8Array>, recorded: RecordedCall[] = []) {
+    const fetch = makeFakeFetch(recorded, { ok: true, status: 200, statusText: "OK", headers: {}, body });
+    return await createVendorProviderFactory({ fetch }).create({}, makeContext());
+  }
+
+  /** Fails instead of hanging when a stream never settles. */
+  async function within<T>(operation: Promise<T>, ms = 500): Promise<T> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("stream did not settle")), ms);
+    });
+    try {
+      return await Promise.race([operation, expired]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function run(source: Probe): Promise<{ events: ProviderStreamEvent[]; error?: unknown }> {
+    const adapter = await adapterFor(source.body);
+    const events: ProviderStreamEvent[] = [];
+    try {
+      await within(
+        (async () => {
+          for await (const event of adapter.stream!(REQUEST)) events.push(event);
+        })(),
+      );
+    } catch (error) {
+      return { events, error };
+    }
+    return { events };
+  }
+
+  function assertDone(result: { events: ProviderStreamEvent[]; error?: unknown }, content: string, reason = "stop"): void {
+    assert.equal(result.error, undefined);
+    const last = result.events.at(-1);
+    assert.equal(last?.type, "done");
+    assert.equal(last?.type === "done" && last.response.content, content);
+    assert.equal(last?.type === "done" && last.response.finishReason, reason);
+    assert.equal(result.events.filter((event) => event.type === "done").length, 1);
+  }
+
+  function assertFailed(
+    result: { events: ProviderStreamEvent[]; error?: unknown },
+    message: RegExp,
+    category = "provider-failed",
+  ): ProviderError {
+    assert.equal(result.events.filter((event) => event.type === "done").length, 0, "done must not be emitted");
+    const error = result.error;
+    assert.ok(error instanceof ProviderError, `expected a ProviderError, got ${String(error)}`);
+    assert.match(error.message, message);
+    assert.equal(error.details?.category, category);
+    assert.equal(error.details?.providerId, VENDOR_ID);
+    assert.equal(error.retryable, false);
+    return error;
+  }
+
+  it("streams normal text, tolerating comments, keep-alives, other fields and CRLF", async () => {
+    const text =
+      ": keep-alive\n\nevent: message\nid: 1\nretry: 100\ndata:\n\n" +
+      textFrame("Hel") +
+      ": ping\n\n" +
+      textFrame("lo", "stop").replaceAll("\n", "\r\n") +
+      DONE;
+    assertDone(await run(probe(text)), "Hello");
+  });
+
+  it("accepts a finish_reason without [DONE]", async () => {
+    assertDone(await run(probe(textFrame("abc", "length"))), "abc", "length");
+  });
+
+  it("accepts [DONE] without a finish_reason", async () => {
+    assertDone(await run(probe(textFrame("abc") + DONE)), "abc");
+  });
+
+  it("completes on [DONE] even if the connection stays open, and cancels the body", async () => {
+    const source = probe(textFrame("abc") + DONE, "open");
+    assertDone(await run(source), "abc");
+    assert.equal(source.cancelled(), true);
+  });
+
+  it("rejects truncated text", async () => {
+    const result = await run(probe(textFrame("Hel")));
+    assertFailed(result, /ended before a completion signal/);
+    assert.deepEqual(
+      result.events.map((event) => event.type),
+      ["start", "delta"],
+    );
+  });
+
+  it("rejects a final frame cut off in the middle of its JSON", async () => {
+    assertFailed(await run(probe(textFrame("Hel") + 'data: {"choices":[{"del')), /invalid JSON/);
+  });
+
+  for (const [label, text] of [
+    ["an empty body", ""],
+    ["only keep-alive comments", ": ping\n\n: ping\n\n"],
+    ["a non-SSE body", '{"object":"chat.completion"}'],
+  ] as const) {
+    it(`rejects abnormal EOF: ${label}`, async () => {
+      assertFailed(await run(probe(text)), /ended before a completion signal/);
+    });
+  }
+
+  it("rejects corrupt SSE JSON even when finish_reason and [DONE] follow", async () => {
+    const source = probe(textFrame("a") + "data: {not json}\n\n" + textFrame("b", "stop") + DONE, "open");
+    assertFailed(await run(source), /invalid JSON/);
+    assert.equal(source.cancelled(), true);
+  });
+
+  const errorFrame = 'data: {"error":{"message":"upstream overloaded"}}\n\n';
+  for (const [label, text] of [
+    ["before [DONE]", textFrame("a") + errorFrame + DONE],
+    ["before EOF", textFrame("a") + errorFrame],
+    ["after finish_reason", textFrame("a", "stop") + errorFrame + DONE],
+  ] as const) {
+    it(`rejects an in-band error payload ${label}`, async () => {
+      assertFailed(await run(probe(text)), /upstream overloaded/);
+    });
+  }
+
+  it('tolerates "error": null on an ordinary chunk', async () => {
+    const chunk = JSON.stringify({ error: null, choices: [{ delta: { content: "a" }, finish_reason: "stop" }] });
+    assertDone(await run(probe(`data: ${chunk}\n\n${DONE}`)), "a");
+  });
+
+  it("wraps a failed body read in a ProviderError and keeps the cause", async () => {
+    const reset = new Error("ECONNRESET");
+    const error = assertFailed(await run(probe(textFrame("a"), reset)), /stream read failed/);
+    assert.equal(error.cause, reset);
+  });
+
+  it("cancels and releases the body when the consumer stops early", async () => {
+    const source = probe(textFrame("a"), "open");
+    const adapter = await adapterFor(source.body);
+    for await (const event of adapter.stream!(REQUEST)) {
+      if (event.type === "delta") break;
+    }
+    assert.equal(source.cancelled(), true);
+    assert.equal(source.body.locked, false);
+  });
+
+  it("rejects as cancelled when aborted during a pending read, and cancels the body", async () => {
+    const source = probe(textFrame("a"), "open");
+    const adapter = await adapterFor(source.body);
+    const controller = new AbortController();
+    const iterator = adapter.stream!(REQUEST, { signal: controller.signal })[Symbol.asyncIterator]();
+    await iterator.next();
+    await iterator.next();
+    const pending = iterator.next();
+    setImmediate(() => controller.abort());
+    await assert.rejects(within(pending), (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.details?.category, "cancelled");
+      return true;
+    });
+    assert.equal(source.cancelled(), true);
+    assert.equal(source.body.locked, false);
+  });
+
+  it("emits no done after an abort, even with [DONE] already buffered", async () => {
+    const source = probe(textFrame("a", "stop") + DONE);
+    const adapter = await adapterFor(source.body);
+    const controller = new AbortController();
+    const events: ProviderStreamEvent[] = [];
+    let error: unknown;
+    try {
+      for await (const event of adapter.stream!(REQUEST, { signal: controller.signal })) {
+        events.push(event);
+        if (event.type === "delta") controller.abort();
+      }
+    } catch (caught) {
+      error = caught;
+    }
+    assertFailed({ events, error }, /cancelled/, "cancelled");
+  });
+
+  it("does not send a request for an already aborted signal", async () => {
+    const recorded: RecordedCall[] = [];
+    const adapter = await adapterFor(probe(DONE).body, recorded);
+    const signal = AbortSignal.abort();
+    await assert.rejects(
+      (async () => {
+        for await (const event of adapter.stream!(REQUEST, { signal })) assert.fail(event.type);
+      })(),
+      (error: unknown) => error instanceof ProviderError && error.details?.category === "cancelled",
+    );
+    assert.equal(recorded.length, 0);
+  });
+
+  it("cancels the body when the runtime consumer aborts a stalled stream", async () => {
+    const source = probe(textFrame("a"), "open");
+    const adapter = await adapterFor(source.body);
+    const controller = new AbortController();
+    await assert.rejects(
+      within(
+        (async () => {
+          for await (const event of collectProviderStream(adapter, REQUEST, { signal: controller.signal })) {
+            if (event.type === "delta") setImmediate(() => controller.abort());
+          }
+        })(),
+      ),
+      /was cancelled/,
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(source.cancelled(), true);
+    assert.equal(source.body.locked, false);
+  });
+});
+
+describe("vendor provider absent, empty and null tool arguments", () => {
+  const call = (args: unknown): Record<string, unknown> => ({
+    index: 0,
+    id: "c1",
+    function: { name: "f", ...(args === undefined ? {} : { arguments: args }) },
+  });
+
+  async function invokeWith(args: unknown) {
+    const fetch = makeFakeFetch([], {
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      json: () => ({ choices: [{ finish_reason: "tool_calls", message: { tool_calls: [call(args)] } }] }),
+    });
+    const adapter = await createVendorProviderFactory({ fetch }).create({}, makeContext());
+    return await adapter.invoke!(REQUEST);
+  }
+
+  async function streamWith(...args: unknown[]): Promise<ProviderStreamEvent[]> {
+    const chunks = args.map((value) => JSON.stringify({ choices: [{ delta: { tool_calls: [call(value)] } }] }));
+    const fetch = makeFakeFetch([], { ok: true, status: 200, statusText: "OK", headers: {}, body: sseBody(chunks) });
+    const adapter = await createVendorProviderFactory({ fetch, toolCallIdentity: "repeated" }).create({}, makeContext());
+    const events: ProviderStreamEvent[] = [];
+    for await (const event of adapter.stream!(REQUEST)) events.push(event);
+    return events;
+  }
+
+  const rejected = (error: unknown): boolean =>
+    error instanceof ProviderError && /non-object arguments/.test(error.message);
+
+  for (const [label, args] of [
+    ["absent", undefined],
+    ["an empty string", ""],
+  ] as const) {
+    it(`maps ${label} arguments to {} on invoke and stream`, async () => {
+      assert.deepEqual((await invokeWith(args)).toolCalls?.[0]?.arguments, {});
+      const events = await streamWith(args);
+      const toolCall = events.find((event) => event.type === "tool-call");
+      assert.deepEqual(toolCall?.type === "tool-call" && toolCall.toolCall.arguments, {});
+    });
+  }
+
+  it("rejects explicit null arguments on invoke", async () => {
+    await assert.rejects(invokeWith(null), rejected);
+  });
+
+  it("rejects explicit null in any streamed fragment", async () => {
+    for (const fragments of [[null], ["", null], [null, ""], ['{"a":1}', null], [null, '{"a":1}']]) {
+      await assert.rejects(streamWith(...fragments), rejected, JSON.stringify(fragments));
+    }
+  });
 });
