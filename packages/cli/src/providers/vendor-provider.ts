@@ -1,10 +1,12 @@
 import {
   ProviderError,
+  ValidationError,
   type ModelMetadata,
   type ProviderAdapter,
   type ProviderDescriptor,
   type ProviderFactory,
   type ProviderHealth,
+  type ProviderInvokeOptions,
   type ProviderMessage,
   type ProviderRequest,
   type ProviderResponse,
@@ -25,6 +27,13 @@ const DEFAULT_HEADER_NAME = "Authorization";
 export type VendorAuthType = "header" | "bearer" | "none";
 
 export interface VendorProviderOptions {
+  /**
+   * How a gateway streams a tool call's `id` and `function.name` (never inferred from the data).
+   * - `"incremental"` (default): each non-empty value is a fragment and is appended.
+   * - `"repeated"`: each non-empty value is the complete value, possibly sent again on later
+   *   chunks; a value that differs from the first one is a protocol error.
+   */
+  toolCallIdentity?: "incremental" | "repeated";
   baseUrl?: string;
   apiKey?: string;
   modelCatalog?: readonly string[];
@@ -148,7 +157,89 @@ function mapToolCall(value: unknown): ToolCall | undefined {
   const argumentsValue = isRecord(functionValue) ? functionValue["arguments"] : undefined;
   if (!isNonEmptyString(id)) return undefined;
   if (!isNonEmptyString(name)) return undefined;
-  return { id, name, arguments: isRecord(argumentsValue) ? argumentsValue : {} };
+  return { id, name, arguments: parseToolArguments(name, argumentsValue) };
+}
+
+/** OpenAI sends arguments as a JSON string; some compatible gateways send an object. */
+function parseToolArguments(name: string, value: unknown): Record<string, unknown> {
+  if (value === undefined || value === "") return {};
+  let parsed: unknown = value;
+  if (typeof value === "string") {
+    try {
+      parsed = JSON.parse(value) as unknown;
+    } catch (cause) {
+      throw throwProviderError(`Vendor provider returned invalid JSON arguments for tool "${name}"`, { cause });
+    }
+  }
+  if (!isRecord(parsed)) {
+    throw throwProviderError(`Vendor provider returned non-object arguments for tool "${name}"`, {});
+  }
+  return parsed;
+}
+
+function toolsBody(request: ProviderRequest): Record<string, unknown> {
+  if (request.tools === undefined || request.tools.length === 0) return {};
+  return {
+    tools: request.tools.map((tool) => ({
+      type: "function",
+      function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+    })),
+  };
+}
+
+interface PendingToolCall {
+  id: string;
+  name: string;
+  argumentsText: string;
+  argumentsObject?: unknown;
+  hasArgumentsObject: boolean;
+}
+
+function appendIdentity(current: string, fragment: unknown, mode: NonNullable<VendorProviderOptions["toolCallIdentity"]>): string {
+  if (typeof fragment !== "string" || fragment === "") return current;
+  if (mode === "incremental" || current === "") return current + fragment;
+  if (fragment !== current) {
+    throw throwProviderError("Vendor provider stream changed a tool call id or name in repeated mode", {});
+  }
+  return current;
+}
+
+/** Folds one `delta.tool_calls` array into the calls pending for this stream, keyed by index. */
+function accumulateToolCalls(
+  pending: Map<number, PendingToolCall>,
+  value: unknown,
+  mode: NonNullable<VendorProviderOptions["toolCallIdentity"]>,
+): void {
+  if (!Array.isArray(value)) return;
+  value.forEach((entry: unknown, position) => {
+    if (!isRecord(entry)) return;
+    const index = typeof entry["index"] === "number" ? entry["index"] : position;
+    const call = pending.get(index) ?? { id: "", name: "", argumentsText: "", hasArgumentsObject: false };
+    pending.set(index, call);
+    call.id = appendIdentity(call.id, entry["id"], mode);
+    const fn = entry["function"];
+    if (!isRecord(fn)) return;
+    call.name = appendIdentity(call.name, fn["name"], mode);
+    const args = fn["arguments"];
+    if (typeof args === "string") call.argumentsText += args;
+    else if (args !== undefined) {
+      call.argumentsObject = args;
+      call.hasArgumentsObject = true;
+    }
+  });
+}
+
+/** Validates every pending call before any is emitted, in index order. */
+function completeToolCalls(pending: Map<number, PendingToolCall>): ToolCall[] {
+  return [...pending]
+    .sort(([left], [right]) => left - right)
+    .map(([index, call]) => {
+      if (!isNonEmptyString(call.id) || !isNonEmptyString(call.name)) {
+        throw throwProviderError(`Vendor provider stream tool call ${index} is missing an id or name`, {});
+      }
+      const raw = call.hasArgumentsObject ? call.argumentsObject : call.argumentsText;
+      return { id: call.id, name: call.name, arguments: parseToolArguments(call.name, raw) };
+    });
 }
 
 function isNonEmptyString(value: unknown): value is string {
@@ -177,9 +268,9 @@ async function requestJson<T>(options: VendorProviderOptions, path: string, init
   let response: Response;
   try {
     response = await fetchFn(url, {
+      ...init,
       method: init?.method ?? "GET",
       headers: { ...authHeaders(options), ...init?.headers },
-      ...init,
     });
   } catch (error) {
     throw throwProviderError(
@@ -208,9 +299,9 @@ async function requestStream(
   let response: Response;
   try {
     response = await fetchFn(url, {
+      ...init,
       method: "POST",
       headers: { ...authHeaders(options), ...init?.headers },
-      ...init,
     });
   } catch (error) {
     throw throwProviderError(
@@ -238,8 +329,8 @@ async function requestStream(
 function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
   const adapter: ProviderAdapter = {
     descriptor: vendorProviderDescriptor,
-    async listModels(): Promise<readonly ModelMetadata[]> {
-      const payload = await requestJson<{ data?: readonly unknown[] }>(options, "/models");
+    async listModels(callOptions?: { signal?: AbortSignal }): Promise<readonly ModelMetadata[]> {
+      const payload = await requestJson<{ data?: readonly unknown[] }>(options, "/models", { signal: callOptions?.signal });
       const data = Array.isArray(payload.data) ? payload.data : [];
       const models: ModelMetadata[] = [];
       for (const entry of data) {
@@ -264,7 +355,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
       }
       return models;
     },
-    async invoke(request: ProviderRequest): Promise<ProviderResponse> {
+    async invoke(request: ProviderRequest, callOptions?: ProviderInvokeOptions): Promise<ProviderResponse> {
       const body = {
         model: request.model.modelId,
         messages: request.messages.map((message) => {
@@ -276,6 +367,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
           return { role: "user", content };
         }),
         stream: false,
+        ...toolsBody(request),
       };
       const data = await requestJson<{
         choices?: readonly unknown[];
@@ -285,6 +377,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
+        signal: callOptions?.signal,
       });
       const choices = Array.isArray(data.choices) ? data.choices : [];
       let content = "";
@@ -317,7 +410,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
         ...(modelRef !== undefined ? { model: { providerId: VENDOR_PROVIDER_ID, modelId: modelRef } } : {}),
       };
     },
-    async *stream(request: ProviderRequest): AsyncIterable<ProviderStreamEvent> {
+    async *stream(request: ProviderRequest, callOptions?: ProviderInvokeOptions): AsyncIterable<ProviderStreamEvent> {
       const body = {
         model: request.model.modelId,
         messages: request.messages.map((message) => {
@@ -329,27 +422,47 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
           return { role: "user", content };
         }),
         stream: true,
+        ...toolsBody(request),
       };
       const stream = await requestStream(options, "/chat/completions", {
         headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
         body: JSON.stringify(body),
         method: "POST",
+        signal: callOptions?.signal,
       });
       const reader = stream.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
       let doneSent = false;
+      let finishSeen = false;
+      const pendingToolCalls = new Map<number, PendingToolCall>();
       let startSent = false;
       let streamedContent = "";
       let streamedFinishReason: ProviderFinishReason = "stop";
       let streamedUsage: ProviderTokenUsage | undefined;
       let streamedModel: { providerId: string; modelId: string } | undefined;
       const modelRef = { providerId: VENDOR_PROVIDER_ID, modelId: request.model.modelId };
+      function* finish(): Generator<ProviderStreamEvent> {
+        if (doneSent) return;
+        doneSent = true;
+        const toolCalls = completeToolCalls(pendingToolCalls);
+        for (const toolCall of toolCalls) yield { type: "tool-call", toolCall };
+        yield {
+          type: "done",
+          response: {
+            content: streamedContent,
+            finishReason: streamedFinishReason,
+            ...(toolCalls.length > 0 ? { toolCalls } : {}),
+            ...(streamedUsage !== undefined ? { usage: streamedUsage } : {}),
+            ...(streamedModel !== undefined ? { model: streamedModel } : {}),
+          },
+        };
+      }
       try {
         while (true) {
           const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
+          // Terminate a final line that arrived without a newline.
+          buffer += done ? `${decoder.decode()}\n` : decoder.decode(value, { stream: true });
           let newlineIndex: number;
           while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
             const line = buffer.slice(0, newlineIndex);
@@ -358,20 +471,10 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
             if (!trimmed.startsWith("data:")) continue;
             const data = trimmed.slice(5).trim();
             if (data === "[DONE]") {
-              if (!doneSent) {
-                yield {
-                  type: "done",
-                  response: {
-                    content: streamedContent,
-                    finishReason: streamedFinishReason,
-                    ...(streamedUsage !== undefined ? { usage: streamedUsage } : {}),
-                    ...(streamedModel !== undefined ? { model: streamedModel } : {}),
-                  },
-                };
-                doneSent = true;
-              }
+              yield* finish();
               continue;
             }
+            if (doneSent) continue;
             let parsed: unknown;
             try {
               parsed = JSON.parse(data);
@@ -395,7 +498,9 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
                 yield { type: "delta", text: delta["content"] as string };
               }
             }
+            if (isRecord(delta)) accumulateToolCalls(pendingToolCalls, delta["tool_calls"], options.toolCallIdentity ?? "incremental");
             if (typeof finishReason === "string" && finishReason.length > 0) {
+              finishSeen = true;
               streamedFinishReason = mapFinishReason(finishReason);
             }
             if (isRecord(parsed["usage"]) && streamedUsage === undefined) {
@@ -405,18 +510,12 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
               streamedModel = { providerId: VENDOR_PROVIDER_ID, modelId: parsed["model"] as string };
             }
           }
+          if (done) break;
         }
-        if (!doneSent) {
-          yield {
-            type: "done",
-            response: {
-              content: streamedContent,
-              finishReason: streamedFinishReason,
-              ...(streamedUsage !== undefined ? { usage: streamedUsage } : {}),
-              ...(streamedModel !== undefined ? { model: streamedModel } : {}),
-            },
-          };
+        if (!doneSent && !finishSeen && pendingToolCalls.size > 0) {
+          throw throwProviderError("Vendor provider stream ended before its tool calls completed", {});
         }
+        yield* finish();
       } finally {
         try {
           reader.releaseLock();
@@ -441,6 +540,12 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
 
 /** Creates a `ProviderFactory` for a vendor-shaped OpenAI-compatible provider. */
 export function createVendorProviderFactory(options: VendorProviderOptions = {}): ProviderFactory {
+  const identity: unknown = options.toolCallIdentity;
+  if (identity !== undefined && identity !== "incremental" && identity !== "repeated") {
+    throw new ValidationError('Vendor provider option "toolCallIdentity" must be "incremental" or "repeated"', {
+      details: { option: "toolCallIdentity", value: identity },
+    });
+  }
   return {
     providerId: VENDOR_PROVIDER_ID,
     create(): ProviderAdapter {
