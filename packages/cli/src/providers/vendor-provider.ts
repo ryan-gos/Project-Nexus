@@ -308,9 +308,14 @@ function accumulateToolCalls(
   value: unknown,
   mode: NonNullable<VendorProviderOptions["toolCallIdentity"]>,
 ): void {
-  if (!Array.isArray(value)) return;
+  if (value === undefined) return;
+  if (!Array.isArray(value)) {
+    throw throwProviderError("Vendor provider stream returned non-object delta.tool_calls", {});
+  }
   value.forEach((entry: unknown, position) => {
-    if (!isRecord(entry)) return;
+    if (!isRecord(entry)) {
+      throw throwProviderError("Vendor provider stream returned a non-object tool call", {});
+    }
     const index = typeof entry["index"] === "number" ? entry["index"] : position;
     const call = pending.get(index) ?? { id: "", name: "", argumentsText: "", hasArgumentsObject: false };
     pending.set(index, call);
@@ -552,7 +557,6 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
       const reader = stream.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-      let eventType = "";
       let finishSeen = false;
       let finishGrace: Promise<void> | undefined;
       let finishTimer: ReturnType<typeof setTimeout> | undefined;
@@ -587,6 +591,68 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
         void reader.cancel(signal?.reason).catch(() => undefined);
       };
       signal?.addEventListener("abort", cancelReader, { once: true });
+      let eventType = "";
+      let eventData: string[] = [];
+      function* processSseEvent(): Generator<ProviderStreamEvent, "continue" | "done"> {
+        if (eventData.length === 0) {
+          eventType = "";
+          return "continue";
+        }
+        const data = eventData.join("\n");
+        eventData = [];
+        const currentEventType = eventType;
+        eventType = "";
+        if (currentEventType === "error") {
+          throw throwProviderError(
+            `Vendor provider stream reported an error event${data.length > 0 ? `: ${data}` : ""}`,
+            {},
+          );
+        }
+        if (data === "[DONE]") {
+          return "done";
+        }
+        const parsed = parseStreamData(data);
+        if (!isRecord(parsed)) return "continue";
+        if (isRecord(parsed["usage"]) && streamedUsage === undefined) {
+          const usage = mapUsage(parsed["usage"]);
+          if (usage !== undefined) {
+            streamedUsage = usage;
+            usageSeen = true;
+          }
+        }
+        const choices = parsed["choices"];
+        if (!Array.isArray(choices) || choices.length === 0) return "continue";
+        const choice = choices[0];
+        if (!isRecord(choice)) return "continue";
+        const delta = choice["delta"];
+        const finishReason = choice["finish_reason"];
+        if (!startSent) {
+          yield { type: "start", model: modelRef };
+          startSent = true;
+        }
+        if (isRecord(delta) && typeof delta["content"] === "string") {
+          streamedContent += delta["content"] as string;
+          if ((delta["content"] as string).length > 0) {
+            yield { type: "delta", text: delta["content"] as string };
+          }
+        }
+        if (isRecord(delta)) {
+          accumulateToolCalls(pendingToolCalls, delta["tool_calls"], options.toolCallIdentity ?? "incremental");
+        }
+        if (typeof finishReason === "string" && finishReason.length > 0) {
+          if (!finishSeen) {
+            finishSeen = true;
+            finishGrace = new Promise((resolve) => {
+              finishTimer = setTimeout(resolve, STREAM_USAGE_GRACE_MS);
+            });
+          }
+          streamedFinishReason = mapFinishReason(finishReason);
+        }
+        if (typeof parsed["model"] === "string" && streamedModel === undefined) {
+          streamedModel = { providerId: VENDOR_PROVIDER_ID, modelId: parsed["model"] as string };
+        }
+        return "continue";
+      }
       try {
         // The request may have been aborted after the response arrived but before the listener.
         throwIfAborted();
@@ -624,7 +690,11 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
             buffer = buffer.slice(newlineIndex + 1);
             const trimmed = line.trim();
             if (trimmed === "") {
-              eventType = "";
+              const status = yield* processSseEvent();
+              if (status === "done") {
+                yield* finish();
+                return;
+              }
               continue;
             }
             if (trimmed.startsWith("event:")) {
@@ -632,55 +702,19 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
               continue;
             }
             if (!trimmed.startsWith("data:")) continue;
-            const data = trimmed.slice(5).trim();
-            if (data === "") continue;
-            if (eventType === "error") {
-              throw throwProviderError(
-                `Vendor provider stream reported an error event${data.length > 0 ? `: ${data}` : ""}`,
-                {},
-              );
-            }
-            if (data === "[DONE]") {
+            let data = line.slice(5);
+            if (data.startsWith(" ")) data = data.slice(1);
+            data = data.replace(/\r$/, "");
+            if (data !== "") eventData.push(data);
+          }
+          // SSE events are dispatched on a blank line. If the stream EOFs with a
+          // final unterminated event, process that buffered data once for parity
+          // with existing final-line handling.
+          if (done && eventData.length > 0) {
+            const status = yield* processSseEvent();
+            if (status === "done") {
               yield* finish();
               return;
-            }
-            const parsed = parseStreamData(data);
-            if (!isRecord(parsed)) continue;
-            if (isRecord(parsed["usage"]) && streamedUsage === undefined) {
-              const usage = mapUsage(parsed["usage"]);
-              if (usage !== undefined) {
-                streamedUsage = usage;
-                usageSeen = true;
-              }
-            }
-            const choices = parsed["choices"];
-            if (!Array.isArray(choices) || choices.length === 0) continue;
-            const choice = choices[0];
-            if (!isRecord(choice)) continue;
-            const delta = choice["delta"];
-            const finishReason = choice["finish_reason"];
-            if (!startSent) {
-              yield { type: "start", model: modelRef };
-              startSent = true;
-            }
-            if (isRecord(delta) && typeof delta["content"] === "string") {
-              streamedContent += delta["content"] as string;
-              if ((delta["content"] as string).length > 0) {
-                yield { type: "delta", text: delta["content"] as string };
-              }
-            }
-            if (isRecord(delta)) accumulateToolCalls(pendingToolCalls, delta["tool_calls"], options.toolCallIdentity ?? "incremental");
-            if (typeof finishReason === "string" && finishReason.length > 0) {
-              if (!finishSeen) {
-                finishSeen = true;
-                finishGrace = new Promise((resolve) => {
-                  finishTimer = setTimeout(resolve, STREAM_USAGE_GRACE_MS);
-                });
-              }
-              streamedFinishReason = mapFinishReason(finishReason);
-            }
-            if (typeof parsed["model"] === "string" && streamedModel === undefined) {
-              streamedModel = { providerId: VENDOR_PROVIDER_ID, modelId: parsed["model"] as string };
             }
           }
           if (finishSeen && usageSeen) {

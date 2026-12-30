@@ -840,6 +840,11 @@ describe("vendor provider streaming tool calls", () => {
     await assert.rejects(collect(cut), /ended before its tool calls completed/);
   });
 
+  it("rejects non-object entries in delta.tool_calls", async () => {
+    const text = `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: [null] } }] })}\n\n`;
+    await assert.rejects(collect(text), /non-object tool call/);
+  });
+
   it("keeps equal adjacent fragments by default", async () => {
     const part = frame([{ index: 0, id: "ha", function: { name: "ha" } }]);
     const events = await collect(sse(part, part, finished));
@@ -1172,6 +1177,37 @@ describe("vendor provider stream integrity", () => {
     );
     assertFailed(await run(source), /error event.*upstream overloaded/i);
     assert.equal(source.cancelled(), true);
+  });
+
+  it("recognizes an SSE error event when event: appears before data:", async () => {
+    const source = probe('event: error\ndata: {"message":"upstream overloaded"}\n\n' + DONE);
+    assertFailed(await run(source), /error event.*upstream overloaded/i);
+    assert.equal(source.cancelled(), true);
+  });
+
+  it("recognizes an SSE error event when event: appears after data:", async () => {
+    const source = probe('data: {"message":"upstream overloaded"}\nevent: error\n\n' + DONE);
+    assertFailed(await run(source), /error event.*upstream overloaded/i);
+    assert.equal(source.cancelled(), true);
+  });
+
+  it("recognizes an SSE error event split across chunks and clears reader resources", async () => {
+    const source = probeChunks([
+      "eve",
+      "nt: err",
+      'or\ndata: {"message":"up',
+      'stream overloaded"}\n\n' + DONE,
+    ]);
+    assertFailed(await run(source), /error event.*stream overloaded/i);
+    assert.equal(source.cancelled(), true);
+    assert.equal(source.body.locked, false);
+  });
+
+  it("does not misclassify a normal event with data spread across fields", async () => {
+    const text =
+      'event: message\ndata: {"choices":[{"delta":{"content":"normal"}}]}\n\n' +
+      'event: message\ndata: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n';
+    assertDone(await run(probe(text)), "normal");
   });
 
   it('tolerates "error": null on an ordinary chunk', async () => {
