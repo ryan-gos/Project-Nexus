@@ -370,7 +370,7 @@ function cancelledError(signal: AbortSignal): ProviderError {
 }
 
 /** Parses one SSE `data:` payload, rejecting corrupt JSON and in-band error objects. */
-function parseStreamData(data: string): unknown {
+function parseStreamData(data: string, options: VendorProviderOptions): unknown {
   let parsed: unknown;
   try {
     parsed = JSON.parse(data) as unknown;
@@ -380,49 +380,82 @@ function parseStreamData(data: string): unknown {
   if (isRecord(parsed) && parsed["error"] !== undefined && parsed["error"] !== null) {
     const error = parsed["error"];
     const message = isRecord(error) ? error["message"] : error;
+    const detail = isNonEmptyString(message) ? redactRemoteText(message, options) : "";
     throw throwProviderError(
-      `Vendor provider stream reported an error${isNonEmptyString(message) ? `: ${message}` : ""}`,
-      { cause: error },
+      `Vendor provider stream reported an error${detail.length > 0 ? `: ${detail}` : ""}`,
+      { cause: new ProviderError(detail || "Vendor provider stream reported an error", { retryable: false }) },
     );
   }
   return parsed;
 }
 
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (const character of value) {
+    const codePoint = character.codePointAt(0)!;
+    bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+  }
+  return bytes;
+}
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  let bytes = 0;
+  let result = "";
+  for (const character of value) {
+    const characterBytes = utf8ByteLength(character);
+    if (bytes + characterBytes > maxBytes) break;
+    result += character;
+    bytes += characterBytes;
+  }
+  return result;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 function redactRemoteText(value: string, options: VendorProviderOptions): string {
   const apiKey = options.apiKey;
-  const redacted = apiKey === undefined || apiKey.length === 0 ? value : value.split(apiKey).join("[redacted]");
-  return redacted.slice(0, MAX_ERROR_BODY_BYTES);
+  if (apiKey === undefined || apiKey.length === 0) return truncateUtf8(value, MAX_ERROR_BODY_BYTES);
+
+  let redacted = value.split(apiKey).join("[redacted]");
+  const escapedCharacters = apiKey.split("").map((character) => {
+    const alternatives = new Set([
+      escapeRegExp(character),
+      escapeRegExp(JSON.stringify(character).slice(1, -1)),
+      escapeRegExp(`\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`),
+    ]);
+    return `(?:${[...alternatives].join("|")})`;
+  });
+  redacted = redacted.replace(new RegExp(escapedCharacters.join(""), "g"), "[redacted]");
+  return truncateUtf8(redacted, MAX_ERROR_BODY_BYTES);
 }
 
 async function readErrorBody(response: Response, options: VendorProviderOptions): Promise<string> {
   const reader = response.body?.getReader();
+  if (reader === undefined) return "";
+
+  const decoder = new TextDecoder();
   let body = "";
-  if (reader === undefined) {
-    body = await response.text().catch(() => "");
-  } else {
-    const chunks: Uint8Array[] = [];
-    let totalBytes = 0;
-    try {
-      while (totalBytes < MAX_ERROR_BODY_BYTES) {
-        const result = await reader.read();
-        if (result.done) break;
-        const remaining = MAX_ERROR_BODY_BYTES - totalBytes;
-        const chunk = result.value.subarray(0, remaining);
-        chunks.push(chunk);
-        totalBytes += chunk.byteLength;
-        if (result.value.byteLength > remaining) {
-          await reader.cancel().catch(() => undefined);
-          break;
-        }
+  let totalBytes = 0;
+  try {
+    while (totalBytes < MAX_ERROR_BODY_BYTES) {
+      const result = await reader.read();
+      if (result.done) break;
+      const remaining = MAX_ERROR_BODY_BYTES - totalBytes;
+      const chunk = result.value.subarray(0, remaining);
+      body += decoder.decode(chunk, { stream: true });
+      totalBytes += chunk.byteLength;
+      if (result.value.byteLength > remaining || totalBytes === MAX_ERROR_BODY_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        break;
       }
-    } catch {
-      // Preserve the bounded portion already received; the HTTP status remains authoritative.
-    } finally {
-      reader.releaseLock();
     }
-    const decoder = new TextDecoder();
-    for (const chunk of chunks) body += decoder.decode(chunk, { stream: true });
+  } catch {
+    // Preserve the bounded portion already received; the HTTP status remains authoritative.
+  } finally {
     body += decoder.decode();
+    reader.releaseLock();
   }
   return redactRemoteText(body, options);
 }
@@ -649,15 +682,16 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
         const currentEventType = eventType;
         eventType = "";
         if (currentEventType === "error") {
+          const detail = redactRemoteText(data, options);
           throw throwProviderError(
-            `Vendor provider stream reported an error event${data.length > 0 ? `: ${data}` : ""}`,
-            {},
+            `Vendor provider stream reported an error event${detail.length > 0 ? `: ${detail}` : ""}`,
+            { ...(detail.length > 0 ? { cause: new ProviderError(detail, { retryable: false }) } : {}) },
           );
         }
         if (data === "[DONE]") {
           return "done";
         }
-        const parsed = parseStreamData(data);
+        const parsed = parseStreamData(data, options);
         if (!isRecord(parsed)) return "continue";
         if (isRecord(parsed["usage"]) && streamedUsage === undefined) {
           const usage = mapUsage(parsed["usage"]);
