@@ -584,7 +584,7 @@ describe("vendor provider adapter", () => {
       assert.equal(error.details?.status, 401);
       assert.equal(error.message.includes(apiKey), false);
       assert.equal((error.cause as Error).message.includes(apiKey), false);
-      assert.match(error.message, /\\[redacted\\]/);
+      assert.ok(error.message.includes("[redacted]"));
       return true;
     });
   });
