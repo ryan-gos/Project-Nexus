@@ -1185,6 +1185,12 @@ describe("vendor provider stream integrity", () => {
     assert.equal(source.cancelled(), true);
   });
 
+  it("recognizes an SSE error event without a data field", async () => {
+    const source = probe("event: error\n\n" + DONE);
+    assertFailed(await run(source), /error event/i);
+    assert.equal(source.cancelled(), true);
+  });
+
   it("recognizes an SSE error event when event: appears after data:", async () => {
     const source = probe('data: {"message":"upstream overloaded"}\nevent: error\n\n' + DONE);
     assertFailed(await run(source), /error event.*upstream overloaded/i);

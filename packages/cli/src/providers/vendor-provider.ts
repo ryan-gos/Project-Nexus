@@ -595,6 +595,10 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
       let eventData: string[] = [];
       function* processSseEvent(): Generator<ProviderStreamEvent, "continue" | "done"> {
         if (eventData.length === 0) {
+          if (eventType === "error") {
+            eventType = "";
+            throw throwProviderError("Vendor provider stream reported an error event", {});
+          }
           eventType = "";
           return "continue";
         }
