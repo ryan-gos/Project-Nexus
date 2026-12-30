@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import {
   ProviderError,
   ValidationError,
@@ -36,6 +37,8 @@ export interface VendorProviderOptions {
    */
   toolCallIdentity?: "incremental" | "repeated";
   baseUrl?: string;
+  /** Allows plain HTTP only for localhost, loopback and private-network IP addresses. */
+  allowInsecureHttp?: boolean;
   apiKey?: string;
   modelCatalog?: readonly string[];
   auth?: {
@@ -64,8 +67,65 @@ function fetchDefault(url: string | URL | Request, init?: RequestInit): Promise<
 type FetchFn = typeof fetchDefault;
 
 function resolveBaseUrl(options: VendorProviderOptions): string {
-const base = options.baseUrl ?? DEFAULT_BASE_URL;
-  return base.replace(/\/+$/, "");
+  let url: URL;
+  try {
+    url = new URL(options.baseUrl ?? DEFAULT_BASE_URL);
+  } catch (cause) {
+    throw new ValidationError('Vendor provider option "baseUrl" must be an absolute URL', {
+      cause,
+      details: { option: "baseUrl" },
+    });
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new ValidationError('Vendor provider option "baseUrl" must use HTTPS or HTTP', {
+      details: { option: "baseUrl", reason: "unsupported-protocol" },
+    });
+  }
+  if (url.username !== "" || url.password !== "") {
+    throw new ValidationError('Vendor provider option "baseUrl" must not contain credentials', {
+      details: { option: "baseUrl", reason: "credentials-not-allowed" },
+    });
+  }
+  if (url.search !== "" || url.hash !== "") {
+    throw new ValidationError('Vendor provider option "baseUrl" must not contain a query or fragment', {
+      details: { option: "baseUrl", reason: "query-or-fragment-not-allowed" },
+    });
+  }
+  if (url.protocol === "http:") {
+    if (options.allowInsecureHttp !== true) {
+      throw new ValidationError('Vendor provider HTTP requires "allowInsecureHttp: true"', {
+        details: { option: "allowInsecureHttp", reason: "http-disabled" },
+      });
+    }
+    if (!isLocalOrPrivateHost(url.hostname)) {
+      throw new ValidationError("Vendor provider HTTP is restricted to localhost and private IP addresses", {
+        details: { option: "baseUrl", reason: "public-http-host" },
+      });
+    }
+  }
+  return url.origin + url.pathname.replace(/\/+$/, "");
+}
+
+function isLocalOrPrivateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+
+  const addressType = isIP(host);
+  if (addressType === 4) {
+    const octets = host.split(".").map(Number);
+    const first = octets[0];
+    const second = octets[1];
+    return (
+      first === 127 ||
+      first === 10 ||
+      (first === 172 && second !== undefined && second >= 16 && second <= 31) ||
+      (first === 192 && second === 168)
+    );
+  }
+  if (addressType === 6) {
+    return host === "::1" || host.startsWith("fc") || host.startsWith("fd");
+  }
+  return false;
 }
 
 function authHeaders(options: VendorProviderOptions): Record<string, string> {
@@ -295,6 +355,7 @@ async function requestJson<T>(options: VendorProviderOptions, path: string, init
       ...init,
       method: init?.method ?? "GET",
       headers: { ...authHeaders(options), ...init?.headers },
+      redirect: "error",
     });
   } catch (error) {
     throw throwProviderError(
@@ -326,6 +387,7 @@ async function requestStream(
       ...init,
       method: "POST",
       headers: { ...authHeaders(options), ...init?.headers },
+      redirect: "error",
     });
   } catch (error) {
     throw throwProviderError(
@@ -624,6 +686,11 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
 
 /** Creates a `ProviderFactory` for a vendor-shaped OpenAI-compatible provider. */
 export function createVendorProviderFactory(options: VendorProviderOptions = {}): ProviderFactory {
+  if (options.allowInsecureHttp !== undefined && typeof options.allowInsecureHttp !== "boolean") {
+    throw new ValidationError('Vendor provider option "allowInsecureHttp" must be a boolean', {
+      details: { option: "allowInsecureHttp" },
+    });
+  }
   const identity: unknown = options.toolCallIdentity;
   if (identity !== undefined && identity !== "incremental" && identity !== "repeated") {
     throw new ValidationError('Vendor provider option "toolCallIdentity" must be "incremental" or "repeated"', {

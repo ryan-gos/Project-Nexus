@@ -42,6 +42,7 @@ The adapter is additive-only (no new top-level package, no version bump), import
 `VendorProviderOptions`:
 
 - `baseUrl?: string` — defaults to `https://api.openai.com/v1`; trailing slashes trimmed.
+- `allowInsecureHttp?: boolean` — defaults to `false`. When explicitly `true`, plain HTTP is permitted only for `localhost` names, IPv4 loopback/RFC1918 addresses, and IPv6 loopback/ULA addresses. Public HTTP remains rejected.
 - `apiKey?: string` — used to build the auth header; falls back to `process.env.VENDOR_API_KEY`.
 - `modelCatalog?: readonly string[]` — reserved for future catalog use.
 - `auth?: { type?: "header" | "bearer" | "none"; headerName?: string }` — defaults to bearer header `Authorization`.
@@ -57,6 +58,7 @@ The adapter is additive-only (no new top-level package, no version bump), import
 
 ### 5. Behavior
 
+- Before each network request, `baseUrl` is parsed using the URL API and validated: only HTTP(S) is accepted, embedded credentials/query/fragment are rejected, and HTTP requires the local/private allowlist above plus explicit opt-in. HTTPS remains the default. All request paths set `redirect: "error"`, rejecting redirects rather than forwarding credentials (including HTTPS-to-HTTP downgrade redirects).
 - `listModels()` — `GET <baseUrl>/models`; maps `response.data[]` to `ModelMetadata[]` (`id`, `display_name`, `context_window`, `max_output_tokens`, input/output modalities, tool-calling and streaming flags). Entries without a non-empty id are skipped.
 - `invoke()` — `POST <baseUrl>/chat/completions` with `{ model, messages, stream: false }`; maps message content, tool calls and model. OpenAI finish reasons `stop`/`length`/`tool_calls`/`content_filter`/`error`/`cancelled` map to canonical `stop`/`length`/`tool-calls`/`content_filter`/`error`/`cancelled`; unknown values map to `stop`. Usage counters are included only when finite and non-negative.
 - `stream()` — `POST <baseUrl>/chat/completions` with `{ model, messages, stream: true }` and `Accept: text/event-stream`. SSE `data: {...}` frames map to `start`/`delta`/`tool-call`/`done`; tool-call fragments are accumulated by index and validated before any tool-call event is emitted.
@@ -74,4 +76,5 @@ The adapter is additive-only (no new top-level package, no version bump), import
 ### 7. Consequences
 
 - No runtime dependencies; Node built-ins only.
+- HTTP opt-in sends API keys and request data without transport encryption and is intended only for trusted local/private networks. Private-address allowlisting does not protect against untrusted network observers. Redirects are not followed, which may be incompatible with endpoints that rely on redirects.
 - No contract version change; provider contract remains `1.1.0`.

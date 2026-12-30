@@ -22,6 +22,7 @@ type VendorAuthType = "header" | "bearer" | "none";
 interface VendorProviderOptions {
   toolCallIdentity?: "incremental" | "repeated"; // default incremental
   baseUrl?: string;                 // default https://api.openai.com/v1
+  allowInsecureHttp?: boolean;      // default false; local/private HTTP only
   apiKey?: string;                  // default process.env.VENDOR_API_KEY
   modelCatalog?: readonly string[]; // reserved
   auth?: { type?: VendorAuthType; headerName?: string }; // default bearer Authorization
@@ -56,6 +57,10 @@ For streamed tool-call identity fields (`id` and `function.name`), `incremental`
 - Abort signals produce a `cancelled` `ProviderError`; abort and consumer cleanup cancel the response reader, clear the grace timer, and release the reader lock.
 - `healthCheck()` — returns `healthy` without network.
 - `dispose()` — idempotent no-op.
+- `baseUrl` is parsed and validated before each request. HTTPS is the default and HTTP is rejected unless `allowInsecureHttp: true` is set. Opted-in HTTP is limited to `localhost` names, IPv4 loopback and RFC1918 addresses, and IPv6 loopback/ULA addresses; public and other addresses remain rejected. URLs with credentials, query strings, fragments, invalid syntax, or protocols other than HTTP(S) are rejected.
+- All authenticated requests use `redirect: "error"`; redirects are not followed, including HTTPS-to-HTTP redirects, so authentication headers cannot be forwarded to a redirect target.
+
+**Security note:** HTTP opt-in sends API keys and request data without transport encryption. Use it only on trusted local/private networks. Private-address validation does not make an untrusted network safe.
 
 ## Auth/error mapping rules
 
