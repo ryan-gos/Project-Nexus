@@ -680,6 +680,11 @@ export class ProviderRuntime {
   private events?: EventPublisher;
   private readonly adapters = new Map<string, ProviderAdapter>();
   private readonly modelCatalog = new Map<string, ModelMetadata[]>();
+  private readonly inFlightCreates = new Set<Promise<ProviderAdapter>>();
+  private readonly inFlightDisposals = new Set<Promise<ProviderError | undefined>>();
+  private readonly lateDisposalFailures: Array<{ providerId: string; error: ProviderError }> = [];
+  private lifecycleState: "open" | "disposing" | "disposed" = "open";
+  private disposeAllPromise: Promise<void> | undefined;
   private defaultProviderId: string | undefined;
   private lastRefreshErrors: ProviderRefreshError[] = [];
 
@@ -740,7 +745,7 @@ export class ProviderRuntime {
         continue;
       }
       if (typeof adapter.listModels !== "function") {
-        this.modelCatalog.set(id, []);
+        if (this.lifecycleState === "open") this.modelCatalog.set(id, []);
         continue;
       }
       let listed: readonly ModelMetadata[];
@@ -768,7 +773,7 @@ export class ProviderRuntime {
           valid.push(copyModel(entry as unknown as ModelMetadata));
         }
       }
-      this.modelCatalog.set(id, valid);
+      if (this.lifecycleState === "open") this.modelCatalog.set(id, valid);
       refreshed.push(...valid.map(copyModel));
     }
     return refreshed;
@@ -1008,21 +1013,52 @@ export class ProviderRuntime {
    * adapter first and then disposes the previous one; if the previous adapter
    * cannot be disposed the new adapter is disposed and the error is thrown.
    */
-  async createAdapter(providerId: string, config: Record<string, unknown> = {}): Promise<ProviderAdapter> {
+  createAdapter(providerId: string, config: Record<string, unknown> = {}): Promise<ProviderAdapter> {
+    if (this.lifecycleState !== "open") {
+      return Promise.reject(this.runtimeClosedError(providerId));
+    }
+    let resolveTask!: (adapter: ProviderAdapter) => void;
+    let rejectTask!: (reason?: unknown) => void;
+    const task = new Promise<ProviderAdapter>((resolve, reject) => {
+      resolveTask = resolve;
+      rejectTask = reject;
+    });
+    this.inFlightCreates.add(task);
+    void task.then(
+      () => this.inFlightCreates.delete(task),
+      () => this.inFlightCreates.delete(task),
+    );
+    void this.createAdapterInternal(providerId, config).then(resolveTask, rejectTask);
+    return task;
+  }
+
+  private async createAdapterInternal(providerId: string, config: Record<string, unknown>): Promise<ProviderAdapter> {
     const adapter = await this.registry.create(providerId, config);
+    if (this.lifecycleState !== "open") {
+      const failure = await this.trackDisposal(providerId, adapter);
+      if (failure !== undefined) throw failure;
+      throw this.runtimeClosedError(providerId);
+    }
     const previous = this.adapters.get(providerId);
     if (previous !== undefined) {
       try {
-        await this.disposeInstance(providerId, previous);
+        const failure = await this.trackDisposal(providerId, previous);
+        if (failure !== undefined) throw failure;
       } catch (error) {
         try {
-          await adapter.dispose?.();
+          await this.trackDisposal(providerId, adapter);
         } catch {
           // Best-effort cleanup of the replacement adapter; the original error wins.
         }
         throw error;
       }
+      if (this.adapters.get(providerId) === previous) this.adapters.delete(providerId);
       this.modelCatalog.delete(providerId);
+    }
+    if (this.lifecycleState !== "open") {
+      const failure = await this.trackDisposal(providerId, adapter);
+      if (failure !== undefined) throw failure;
+      throw this.runtimeClosedError(providerId);
     }
     this.adapters.set(providerId, adapter);
     this.logger.info("provider adapter created", { providerId });
@@ -1031,11 +1067,13 @@ export class ProviderRuntime {
 
   /** Disposes and forgets one adapter; returns false when none was created. */
   async disposeAdapter(providerId: string): Promise<boolean> {
+    if (this.lifecycleState !== "open") return false;
     const adapter = this.adapters.get(providerId);
     if (adapter === undefined) return false;
     this.adapters.delete(providerId);
     this.modelCatalog.delete(providerId);
-    await this.disposeInstance(providerId, adapter);
+    const failure = await this.trackDisposal(providerId, adapter);
+    if (failure !== undefined) throw failure;
     return true;
   }
 
@@ -1043,11 +1081,30 @@ export class ProviderRuntime {
    * Disposes every created adapter, attempting all of them. Failures are
    * aggregated into a single ProviderError (details.failures) after cleanup.
    */
-  async disposeAll(): Promise<void> {
+  disposeAll(): Promise<void> {
+    if (this.lifecycleState === "disposing") return this.disposeAllPromise as Promise<void>;
+    if (this.lifecycleState === "disposed") return Promise.resolve();
+    this.lifecycleState = "disposing";
+    const task = this.disposeAllInternal();
+    this.disposeAllPromise = task;
+    return task;
+  }
+
+  private async disposeAllInternal(): Promise<void> {
+    try {
+      await Promise.allSettled([...this.inFlightCreates]);
+      await Promise.all([...this.inFlightDisposals]);
+      await this.disposeAdaptersAfterCreates();
+    } finally {
+      this.lifecycleState = "disposed";
+    }
+  }
+
+  private async disposeAdaptersAfterCreates(): Promise<void> {
     const entries = [...this.adapters.entries()];
     this.adapters.clear();
     this.modelCatalog.clear();
-    const failures: Array<{ providerId: string; error: ProviderError }> = [];
+    const failures = this.lateDisposalFailures.splice(0);
     for (const [providerId, adapter] of entries) {
       try {
         await this.disposeInstance(providerId, adapter);
@@ -1083,6 +1140,38 @@ export class ProviderRuntime {
         },
       );
     }
+  }
+
+  private trackDisposal(providerId: string, adapter: ProviderAdapter): Promise<ProviderError | undefined> {
+    let resolveTask!: (failure: ProviderError | undefined) => void;
+    const task = new Promise<ProviderError | undefined>((resolve) => {
+      resolveTask = resolve;
+    });
+    this.inFlightDisposals.add(task);
+    void task.then(() => this.inFlightDisposals.delete(task));
+    void this.disposeInstance(providerId, adapter).then(
+      () => resolveTask(undefined),
+      (error: unknown) => {
+        const failure =
+          error instanceof ProviderError
+            ? error
+            : new ProviderError('Provider "' + providerId + '" adapter dispose failed: ' + errorMessage(error), {
+                cause: error,
+                retryable: false,
+                details: { category: "provider-failed", providerId, method: "dispose" },
+              });
+        if (this.lifecycleState !== "open") this.lateDisposalFailures.push({ providerId, error: failure });
+        resolveTask(failure);
+      },
+    );
+    return task;
+  }
+
+  private runtimeClosedError(providerId: string): ProviderError {
+    return new ProviderError("Provider runtime is disposing or disposed", {
+      retryable: false,
+      details: { category: "invalid-request", method: "createAdapter", providerId },
+    });
   }
 
   private async disposeInstance(providerId: string, adapter: ProviderAdapter): Promise<void> {
