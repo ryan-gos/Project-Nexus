@@ -23,7 +23,7 @@ interface VendorProviderOptions {
   toolCallIdentity?: "incremental" | "repeated"; // default incremental
   baseUrl?: string;                 // default https://api.openai.com/v1
   allowInsecureHttp?: boolean;      // default false; local/private HTTP only
-  apiKey?: string;                  // default process.env.VENDOR_API_KEY
+  apiKey?: string;                  // optional; injected by caller (no env lookup)
   modelCatalog?: readonly string[]; // reserved
   auth?: { type?: VendorAuthType; headerName?: string }; // default bearer Authorization
   fetch?: typeof fetch;             // injectable; default global fetch
