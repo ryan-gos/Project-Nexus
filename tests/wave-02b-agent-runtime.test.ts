@@ -1002,6 +1002,18 @@ describe("Wave 02-B B2: AgentRuntime cancel, timeout and failure semantics", () 
     assert.equal(invoked, 0, "pre-aborted runs must not invoke the adapter");
   });
 
+  it("rejects invalid timeoutMs values before creating an adapter", async () => {
+    const invalidValues = [-1, Number.NaN, Number.POSITIVE_INFINITY, 2_147_483_648];
+    for (const timeoutMs of invalidValues) {
+      const fixture = makeAgentRuntime("agent.invalid-timeout", OK_RUN);
+      await assert.rejects(
+        fixture.runtime.run("agent.invalid-timeout", { task: "test" }, { timeoutMs }),
+        ValidationError,
+      );
+      assert.equal(fixture.counters.create, 0, "invalid timeout must be rejected before adapter creation");
+    }
+  });
+
   it("enforces timeoutMs with AgentError category timeout and cancels the run", async () => {
     let observedSignal: AbortSignal | undefined;
     const fixture = makeAgentRuntime("agent.hang", (_request, options) => {
