@@ -25,6 +25,7 @@ const DEFAULT_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_AUTH_TYPE: "header" | "bearer" | "none" = "bearer";
 const DEFAULT_HEADER_NAME = "Authorization";
 const STREAM_USAGE_GRACE_MS = 250;
+const MAX_ERROR_BODY_BYTES = 8 * 1024;
 
 export type VendorAuthType = "header" | "bearer" | "none";
 
@@ -387,6 +388,45 @@ function parseStreamData(data: string): unknown {
   return parsed;
 }
 
+function redactRemoteText(value: string, options: VendorProviderOptions): string {
+  const apiKey = options.apiKey;
+  const redacted = apiKey === undefined || apiKey.length === 0 ? value : value.split(apiKey).join("[redacted]");
+  return redacted.slice(0, MAX_ERROR_BODY_BYTES);
+}
+
+async function readErrorBody(response: Response, options: VendorProviderOptions): Promise<string> {
+  const reader = response.body?.getReader();
+  let body = "";
+  if (reader === undefined) {
+    body = await response.text().catch(() => "");
+  } else {
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    try {
+      while (totalBytes < MAX_ERROR_BODY_BYTES) {
+        const result = await reader.read();
+        if (result.done) break;
+        const remaining = MAX_ERROR_BODY_BYTES - totalBytes;
+        const chunk = result.value.subarray(0, remaining);
+        chunks.push(chunk);
+        totalBytes += chunk.byteLength;
+        if (result.value.byteLength > remaining) {
+          await reader.cancel().catch(() => undefined);
+          break;
+        }
+      }
+    } catch {
+      // Preserve the bounded portion already received; the HTTP status remains authoritative.
+    } finally {
+      reader.releaseLock();
+    }
+    const decoder = new TextDecoder();
+    for (const chunk of chunks) body += decoder.decode(chunk, { stream: true });
+    body += decoder.decode();
+  }
+  return redactRemoteText(body, options);
+}
+
 async function requestJson<T>(options: VendorProviderOptions, path: string, init?: RequestInit): Promise<T> {
   const base = resolveBaseUrl(options);
   const url = buildUrl(base, path);
@@ -406,10 +446,11 @@ async function requestJson<T>(options: VendorProviderOptions, path: string, init
     );
   }
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
+    const body = await readErrorBody(response, options);
+    const detail = body.length > 0 ? body : redactRemoteText(response.statusText, options);
     throw throwProviderError(
-      `Vendor provider request failed with HTTP ${response.status}: ${body.length > 0 ? body : response.statusText}`,
-      { category: "provider-failed", status: response.status, cause: new ProviderError(body, { retryable: false }), retryable: false },
+      `Vendor provider request failed with HTTP ${response.status}: ${detail}`,
+      { category: "provider-failed", status: response.status, cause: new ProviderError(detail, { retryable: false }), retryable: false },
     );
   }
   return (await response.json()) as T;
@@ -438,10 +479,11 @@ async function requestStream(
     );
   }
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
+    const body = await readErrorBody(response, options);
+    const detail = body.length > 0 ? body : redactRemoteText(response.statusText, options);
     throw throwProviderError(
-      `Vendor provider stream request failed with HTTP ${response.status}: ${body.length > 0 ? body : response.statusText}`,
-      { category: "provider-failed", status: response.status, cause: new ProviderError(body, { retryable: false }), retryable: false },
+      `Vendor provider stream request failed with HTTP ${response.status}: ${detail}`,
+      { category: "provider-failed", status: response.status, cause: new ProviderError(detail, { retryable: false }), retryable: false },
     );
   }
   const stream = response.body;
