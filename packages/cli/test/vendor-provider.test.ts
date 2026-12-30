@@ -667,6 +667,30 @@ describe("vendor provider adapter", () => {
     });
   });
 
+  it("redacts API keys with JSON-escaped slashes", async () => {
+    const apiKey = "a/b";
+    const escapedKey = "a\\/b";
+    const fetch = makeFakeFetch([], {
+      ok: false,
+      status: 401,
+      statusText: "Unauthorized",
+      headers: {},
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`invalid key: ${escapedKey}`));
+          controller.close();
+        },
+      }),
+    });
+    const adapter = await createVendorProviderFactory({ apiKey, fetch }).create({}, makeContext());
+    await assert.rejects(adapter.listModels!(), (error: ProviderError) => {
+      assert.equal(error.message.includes(escapedKey), false);
+      assert.equal(error.message.includes(apiKey), false);
+      assert.ok(error.message.includes("[redacted]"));
+      return true;
+    });
+  });
+
   it("does not call text() when an HTTP error response has no body", async () => {
     const apiKey = "vendor-secret";
     let textCalls = 0;
@@ -1354,6 +1378,62 @@ describe("vendor provider stream integrity", () => {
     assert.ok(error.message.includes("[redacted]"));
     assert.ok(new TextEncoder().encode((error.cause as Error).message).byteLength <= 8 * 1024);
     assert.equal(source.cancelled(), true);
+  });
+
+  it("cancels a huge SSE error line without reading later chunks", async () => {
+    const chunks = [
+      encoder.encode("event: error\n"),
+      encoder.encode(`data: ${"x".repeat(9_000)}\n\n`),
+      encoder.encode("unread"),
+    ];
+    let nextChunk = 0;
+    let pulls = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulls += 1;
+          const chunk = chunks[nextChunk++];
+          if (chunk === undefined) controller.close();
+          else controller.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    assertFailed(await run({ body, cancelled: () => cancelled }), /error event/);
+    assert.equal(cancelled, true);
+    assert.equal(pulls, 2);
+  });
+
+  it("bounds an unterminated SSE error line and cancels before another read", async () => {
+    const chunks = [
+      encoder.encode("event: error\n"),
+      encoder.encode(`data: ${"x".repeat(9_000)}`),
+      encoder.encode("unread"),
+    ];
+    let nextChunk = 0;
+    let pulls = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulls += 1;
+          const chunk = chunks[nextChunk++];
+          if (chunk === undefined) controller.close();
+          else controller.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    assertFailed(await run({ body, cancelled: () => cancelled }), /error event/);
+    assert.equal(cancelled, true);
+    assert.equal(pulls, 2);
   });
 
   it("recognizes an SSE error event split across chunks and clears reader resources", async () => {

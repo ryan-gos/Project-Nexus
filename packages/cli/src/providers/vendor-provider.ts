@@ -424,6 +424,7 @@ function redactRemoteText(value: string, options: VendorProviderOptions): string
       escapeRegExp(character),
       escapeRegExp(JSON.stringify(character).slice(1, -1)),
       escapeRegExp(`\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`),
+      ...(character === "/" ? [escapeRegExp("\\/")] : []),
     ]);
     return `(?:${[...alternatives].join("|")})`;
   });
@@ -668,25 +669,31 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
       signal?.addEventListener("abort", cancelReader, { once: true });
       let eventType = "";
       let eventData: string[] = [];
+      let eventDataByteLength = 0;
+      const throwSseErrorEvent = (data: string): never => {
+        const detail = redactRemoteText(data, options);
+        cancelReader();
+        throw throwProviderError(
+          `Vendor provider stream reported an error event${detail.length > 0 ? `: ${detail}` : ""}`,
+          { ...(detail.length > 0 ? { cause: new ProviderError(detail, { retryable: false }) } : {}) },
+        );
+      };
       function* processSseEvent(): Generator<ProviderStreamEvent, "continue" | "done"> {
         if (eventData.length === 0) {
           if (eventType === "error") {
             eventType = "";
-            throw throwProviderError("Vendor provider stream reported an error event", {});
+            throwSseErrorEvent("");
           }
           eventType = "";
           return "continue";
         }
         const data = eventData.join("\n");
         eventData = [];
+        eventDataByteLength = 0;
         const currentEventType = eventType;
         eventType = "";
         if (currentEventType === "error") {
-          const detail = redactRemoteText(data, options);
-          throw throwProviderError(
-            `Vendor provider stream reported an error event${detail.length > 0 ? `: ${detail}` : ""}`,
-            { ...(detail.length > 0 ? { cause: new ProviderError(detail, { retryable: false }) } : {}) },
-          );
+          throwSseErrorEvent(data);
         }
         if (data === "[DONE]") {
           return "done";
@@ -761,31 +768,72 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
           }
           const { value, done } = readResult;
           throwIfAborted();
-          // Terminate a final line that arrived without a newline.
-          buffer += done ? `${decoder.decode()}\n` : decoder.decode(value, { stream: true });
-          let newlineIndex: number;
-          while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
-            throwIfAborted();
-            const line = buffer.slice(0, newlineIndex);
-            buffer = buffer.slice(newlineIndex + 1);
-            const trimmed = line.trim();
-            if (trimmed === "") {
-              const status = yield* processSseEvent();
-              if (status === "done") {
-                yield* finish();
-                return;
+          const chunk = value ?? new Uint8Array();
+          let offset = 0;
+          let flushed = false;
+          while (done ? !flushed : offset < chunk.byteLength) {
+            if (done) {
+              buffer += `${decoder.decode()}\n`;
+              flushed = true;
+            } else {
+              const size = Math.min(eventType === "error" ? 1 : 1024, chunk.byteLength - offset);
+              buffer += decoder.decode(chunk.subarray(offset, offset + size), { stream: true });
+              offset += size;
+            }
+            let newlineIndex: number;
+            while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
+              throwIfAborted();
+              const line = buffer.slice(0, newlineIndex);
+              buffer = buffer.slice(newlineIndex + 1);
+              const trimmed = line.trim();
+              if (trimmed === "") {
+                const status = yield* processSseEvent();
+                if (status === "done") {
+                  yield* finish();
+                  return;
+                }
+                continue;
               }
-              continue;
+              if (trimmed.startsWith("event:")) {
+                eventType = trimmed.slice(6).trim();
+                if (eventType === "error" && eventDataByteLength > MAX_ERROR_BODY_BYTES) {
+                  throwSseErrorEvent(eventData.join("\n"));
+                }
+                continue;
+              }
+              if (!trimmed.startsWith("data:")) continue;
+              let data = line.slice(5);
+              if (data.startsWith(" ")) data = data.slice(1);
+              data = data.replace(/\r$/, "");
+              if (data !== "") {
+                const nextByteLength =
+                  eventDataByteLength + (eventData.length > 0 ? 1 : 0) + utf8ByteLength(data);
+                if (eventType === "error" && nextByteLength > MAX_ERROR_BODY_BYTES) {
+                  throwSseErrorEvent([...eventData, data].join("\n"));
+                }
+                eventData.push(data);
+                eventDataByteLength = nextByteLength;
+              }
             }
-            if (trimmed.startsWith("event:")) {
-              eventType = trimmed.slice(6).trim();
-              continue;
+            if (eventType === "error" && buffer.length > 0) {
+              let pendingData: string;
+              if (buffer.startsWith("data:")) {
+                pendingData = buffer.slice(5);
+                if (pendingData.startsWith(" ")) pendingData = pendingData.slice(1);
+                pendingData = pendingData.replace(/\r$/, "");
+              } else if ("data:".startsWith(buffer)) {
+                pendingData = "";
+              } else {
+                pendingData = buffer;
+              }
+              const pendingByteLength =
+                eventDataByteLength +
+                (eventData.length > 0 && pendingData.length > 0 ? 1 : 0) +
+                utf8ByteLength(pendingData);
+              if (pendingByteLength > MAX_ERROR_BODY_BYTES) {
+                throwSseErrorEvent([...eventData, pendingData].filter((entry) => entry.length > 0).join("\n"));
+              }
             }
-            if (!trimmed.startsWith("data:")) continue;
-            let data = line.slice(5);
-            if (data.startsWith(" ")) data = data.slice(1);
-            data = data.replace(/\r$/, "");
-            if (data !== "") eventData.push(data);
           }
           // SSE events are dispatched on a blank line. If the stream EOFs with a
           // final unterminated event, process that buffered data once for parity
