@@ -435,6 +435,113 @@ describe("vendor provider adapter", () => {
   });
 });
 
+describe("vendor provider multimodal request content", () => {
+  async function adapterFor(recorded: RecordedCall[]) {
+    const fetch = makeFakeFetch(recorded, {
+      ok: true,
+      status: 200,
+      statusText: "OK",
+      headers: {},
+      json: () => ({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }] }),
+      body: sseBody([]),
+    });
+    return await createVendorProviderFactory({ fetch }).create({}, makeContext());
+  }
+
+  const requestWithMessages = (messages: ProviderRequest["messages"]): ProviderRequest => ({
+    ...REQUEST,
+    messages,
+  });
+
+  for (const method of ["invoke", "stream"] as const) {
+    it(`${method} preserves plain string content`, async () => {
+      const recorded: RecordedCall[] = [];
+      const adapter = await adapterFor(recorded);
+      const request = requestWithMessages([{ role: "user", content: "plain text" }]);
+      if (method === "invoke") await adapter.invoke!(request);
+      else for await (const event of adapter.stream!(request)) assert.ok(event);
+      const body = JSON.parse(String(recorded[0]?.init?.body));
+      assert.deepEqual(body.messages, [{ role: "user", content: "plain text" }]);
+    });
+
+    it(`${method} maps image and mixed content consistently across message roles`, async () => {
+      const recorded: RecordedCall[] = [];
+      const adapter = await adapterFor(recorded);
+      const messages: ProviderRequest["messages"] = [
+        { role: "system", content: [{ type: "text", text: "system " }, { type: "text", text: "text" }] },
+        {
+          role: "assistant",
+          content: [
+            { type: "text", text: "look " },
+            { type: "image", url: "https://example.test/assistant.png", mimeType: "image/png" },
+            { type: "text", text: " here" },
+          ],
+        },
+        {
+          role: "user",
+          content: [{ type: "image", url: "https://example.test/user.png" }],
+        },
+        {
+          role: "tool",
+          toolCallId: "call-1",
+          content: [
+            { type: "text", text: "result " },
+            { type: "image", url: "https://example.test/tool.png" },
+          ],
+        },
+      ];
+      const request = requestWithMessages(messages);
+      if (method === "invoke") await adapter.invoke!(request);
+      else for await (const event of adapter.stream!(request)) assert.ok(event);
+
+      const body = JSON.parse(String(recorded[0]?.init?.body));
+      assert.deepEqual(body.messages, [
+        { role: "system", content: "system text" },
+        {
+          role: "assistant",
+          content: [
+            { type: "text", text: "look " },
+            { type: "image_url", image_url: { url: "https://example.test/assistant.png" } },
+            { type: "text", text: " here" },
+          ],
+        },
+        {
+          role: "user",
+          content: [{ type: "image_url", image_url: { url: "https://example.test/user.png" } }],
+        },
+        {
+          role: "tool",
+          content: [
+            { type: "text", text: "result " },
+            { type: "image_url", image_url: { url: "https://example.test/tool.png" } },
+          ],
+          tool_call_id: "call-1",
+        },
+      ]);
+    });
+
+    it(`${method} rejects file content before making a request`, async () => {
+      const recorded: RecordedCall[] = [];
+      const adapter = await adapterFor(recorded);
+      const request = requestWithMessages([
+        { role: "user", content: [{ type: "text", text: "read this " }, { type: "file", uri: "file:///tmp/doc.txt" }] },
+      ]);
+      const operation = async (): Promise<void> => {
+        if (method === "invoke") await adapter.invoke!(request);
+        else for await (const event of adapter.stream!(request)) assert.ok(event);
+      };
+      await assert.rejects(operation(), (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "invalid-request");
+        assert.equal(error.details?.providerId, VENDOR_ID);
+        assert.equal(error.retryable, false);
+        return true;
+      });
+      assert.equal(recorded.length, 0);
+    });
+  }
+});
+
 describe("vendor provider streaming tool calls", () => {
   const frame = (toolCalls: unknown[], finishReason: string | null = null): string =>
     JSON.stringify({ choices: [{ delta: { tool_calls: toolCalls }, finish_reason: finishReason }] });

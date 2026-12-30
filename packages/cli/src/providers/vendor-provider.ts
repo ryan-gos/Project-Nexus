@@ -98,20 +98,54 @@ function headersToRecord(headers: Headers): Record<string, string> {
   return record;
 }
 
-function messageText(message: ProviderMessage | undefined): string {
-  if (message === undefined) return "";
+function mapMessageContent(
+  message: ProviderMessage,
+): string | Array<{ type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }> {
   if (typeof message.content === "string") return message.content;
-  let text = "";
-  for (const part of message.content) {
-    if (part.type === "text") text += part.text;
+  if (message.content.some((part) => part.type === "file")) {
+    throw throwProviderError("Vendor provider does not support file content parts", {
+      category: "invalid-request",
+    });
   }
-  return text;
+  if (!message.content.some((part) => part.type === "image")) {
+    return message.content
+      .filter((part): part is Extract<(typeof message.content)[number], { type: "text" }> => part.type === "text")
+      .map((part) => part.text)
+      .join("");
+  }
+
+  const content: Array<
+    { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } }
+  > = [];
+  for (const part of message.content) {
+    if (part.type === "text") {
+      content.push({ type: "text", text: part.text });
+    } else if (part.type === "image") {
+      content.push({ type: "image_url", image_url: { url: part.url } });
+    } else {
+      throw throwProviderError("Vendor provider received an unsupported content part", { category: "invalid-request" });
+    }
+  }
+  return content;
+}
+
+function mapRequestMessages(request: ProviderRequest): Record<string, unknown>[] {
+  return request.messages.map((message) => {
+    const content = mapMessageContent(message);
+    if (message.role === "system") return { role: "system", content };
+    if (message.role === "assistant") return { role: "assistant", content };
+    if (message.role === "tool") return { role: "tool", content, tool_call_id: message.toolCallId };
+    return { role: "user", content };
+  });
 }
 
 function lastUserText(request: ProviderRequest): string {
   for (let index = request.messages.length - 1; index >= 0; index -= 1) {
     const message = request.messages[index];
-    if (message !== undefined && message.role === "user") return messageText(message);
+    if (message !== undefined && message.role === "user") {
+      const content = mapMessageContent(message);
+      return typeof content === "string" ? content : content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+    }
   }
   return "";
 }
@@ -382,14 +416,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
     async invoke(request: ProviderRequest, callOptions?: ProviderInvokeOptions): Promise<ProviderResponse> {
       const body = {
         model: request.model.modelId,
-        messages: request.messages.map((message) => {
-          const content = messageText(message);
-          if (message.role === "system") return { role: "system", content };
-          if (message.role === "assistant") return { role: "assistant", content };
-          if (message.role === "tool")
-            return { role: "tool", content, tool_call_id: message.toolCallId };
-          return { role: "user", content };
-        }),
+        messages: mapRequestMessages(request),
         stream: false,
         ...toolsBody(request),
       };
@@ -437,14 +464,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
     async *stream(request: ProviderRequest, callOptions?: ProviderInvokeOptions): AsyncIterable<ProviderStreamEvent> {
       const body = {
         model: request.model.modelId,
-        messages: request.messages.map((message) => {
-          const content = messageText(message);
-          if (message.role === "system") return { role: "system", content };
-          if (message.role === "assistant") return { role: "assistant", content };
-          if (message.role === "tool")
-            return { role: "tool", content, tool_call_id: message.toolCallId };
-          return { role: "user", content };
-        }),
+        messages: mapRequestMessages(request),
         stream: true,
         ...toolsBody(request),
       };
