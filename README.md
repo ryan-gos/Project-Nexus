@@ -21,7 +21,7 @@ Project Nexus is a contract-first, modular runtime for composing agents, provide
 | Session management | Implemented | In-memory and SQLite-backed session stores, checkpoints and resume |
 | SQLite | Implemented | `node:sqlite` database abstraction, migrations, serialized connection operations and session persistence |
 | OmniRoute skills | Partial | `ToolRegistry` and a 3.x OmniRoute skill adapter/CLI are implemented; this is not a complete OmniRoute Provider Adapter |
-| CLI | Implemented | Workspace, session, provider/agent, skills and run commands |
+| CLI | Implemented | Workspace, session, skills and `run` commands |
 | HTTP/IPC transports | Not completed | No application server or generic remote transport |
 | Provider fallback/retry/circuit breaker | Not completed | These policies are not yet implemented as complete runtime behavior |
 | H5 integration QA and full orchestration | Not completed | Reserved for later development |
@@ -33,7 +33,7 @@ Project Nexus is a contract-first, modular runtime for composing agents, provide
 | `packages/contracts` | `@nexus/contracts` | Public contracts, shared types, provider/agent/session models, event patterns and typed errors |
 | `packages/infrastructure` | `@nexus/infrastructure` | Logging, configuration store, SQLite database, migrations, diagnostics and metrics |
 | `packages/core` | `@nexus/core` | Kernel, lifecycle, module registry, event bus, providers, agents, sessions, cost budget and tool registry |
-| `packages/cli` | `@nexus/cli` | CLI commands, Vendor/Echo/Fixture providers and OmniRoute skill integration |
+| `packages/cli` | `@nexus/cli` | Workspace/session/skills/run CLI commands, Echo/Fixture/Vendor providers and OmniRoute skill integration |
 
 Dependency direction is one-way: `contracts <- infrastructure <- core <- cli`. Relative package imports must use public package roots.
 
