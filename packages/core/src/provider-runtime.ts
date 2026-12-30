@@ -736,6 +736,7 @@ export class ProviderRuntime {
   async refreshModels(providerId?: string): Promise<ModelMetadata[]> {
     const targets = providerId === undefined ? [...this.adapters.keys()] : [providerId];
     const refreshed: ModelMetadata[] = [];
+    const targetAdapters: Array<{ providerId: string; adapter: ProviderAdapter }> = [];
     for (const id of targets) {
       const adapter = this.adapters.get(id);
       if (adapter === undefined) {
@@ -747,37 +748,45 @@ export class ProviderRuntime {
         }
         continue;
       }
-      if (typeof adapter.listModels !== "function") {
-        if (this.lifecycleState === "open") this.modelCatalog.set(id, []);
-        continue;
-      }
-      let listed: readonly ModelMetadata[];
-      try {
-        listed = await adapter.listModels();
-      } catch (error) {
-        const failure = new ProviderError('Provider "' + id + '" listModels failed: ' + errorMessage(error), {
-          cause: error,
-          retryable: false,
-          details: { category: "provider-failed", providerId: id, method: "listModels" },
-        });
-        this.captureFailure(id, undefined, "listModels", failure);
-        throw failure;
-      }
-      const valid: ModelMetadata[] = [];
-      const seen = new Set<string>();
-      if (Array.isArray(listed)) {
-        for (const entry of listed as readonly unknown[]) {
-          if (!isRecord(entry)) continue;
-          if (entry.providerId !== id) continue;
-          if (!isNonEmptyString(entry.modelId)) continue;
-          const key = id + "\u0000" + entry.modelId;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          valid.push(copyModel(entry as unknown as ModelMetadata));
+      targetAdapters.push({ providerId: id, adapter });
+    }
+    const releaseRequests = targetAdapters.map(({ adapter }) => this.acquireRequest(adapter));
+    try {
+      for (const { providerId: id, adapter } of targetAdapters) {
+        if (typeof adapter.listModels !== "function") {
+          if (this.lifecycleState === "open") this.modelCatalog.set(id, []);
+          continue;
         }
+        let listed: readonly ModelMetadata[];
+        try {
+          listed = await adapter.listModels();
+        } catch (error) {
+          const failure = new ProviderError('Provider "' + id + '" listModels failed: ' + errorMessage(error), {
+            cause: error,
+            retryable: false,
+            details: { category: "provider-failed", providerId: id, method: "listModels" },
+          });
+          this.captureFailure(id, undefined, "listModels", failure);
+          throw failure;
+        }
+        const valid: ModelMetadata[] = [];
+        const seen = new Set<string>();
+        if (Array.isArray(listed)) {
+          for (const entry of listed as readonly unknown[]) {
+            if (!isRecord(entry)) continue;
+            if (entry.providerId !== id) continue;
+            if (!isNonEmptyString(entry.modelId)) continue;
+            const key = id + "\u0000" + entry.modelId;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            valid.push(copyModel(entry as unknown as ModelMetadata));
+          }
+        }
+        if (this.lifecycleState === "open") this.modelCatalog.set(id, valid);
+        refreshed.push(...valid.map(copyModel));
       }
-      if (this.lifecycleState === "open") this.modelCatalog.set(id, valid);
-      refreshed.push(...valid.map(copyModel));
+    } finally {
+      for (const releaseRequest of releaseRequests) releaseRequest();
     }
     return refreshed;
   }
@@ -1052,7 +1061,6 @@ export class ProviderRuntime {
     const previous = this.adapters.get(providerId);
     if (previous !== undefined) {
       try {
-        await this.waitForAdapterIdle(previous);
         const failure = await this.trackDisposal(providerId, previous);
         if (failure !== undefined) throw failure;
       } catch (error) {
@@ -1083,7 +1091,6 @@ export class ProviderRuntime {
     if (adapter === undefined) return false;
     this.adapters.delete(providerId);
     this.modelCatalog.delete(providerId);
-    await this.waitForAdapterIdle(adapter);
     const failure = await this.trackDisposal(providerId, adapter);
     if (failure !== undefined) throw failure;
     return true;
@@ -1156,15 +1163,12 @@ export class ProviderRuntime {
   }
 
   private trackDisposal(providerId: string, adapter: ProviderAdapter): Promise<ProviderError | undefined> {
-    let resolveTask!: (failure: ProviderError | undefined) => void;
-    const task = new Promise<ProviderError | undefined>((resolve) => {
-      resolveTask = resolve;
-    });
-    this.inFlightDisposals.add(task);
-    void task.then(() => this.inFlightDisposals.delete(task));
-    void this.disposeInstance(providerId, adapter).then(
-      () => resolveTask(undefined),
-      (error: unknown) => {
+    const task = (async (): Promise<ProviderError | undefined> => {
+      try {
+        await this.waitForAdapterIdle(adapter);
+        await this.disposeInstance(providerId, adapter);
+        return undefined;
+      } catch (error) {
         const failure =
           error instanceof ProviderError
             ? error
@@ -1174,9 +1178,11 @@ export class ProviderRuntime {
                 details: { category: "provider-failed", providerId, method: "dispose" },
               });
         if (this.lifecycleState !== "open") this.lateDisposalFailures.push({ providerId, error: failure });
-        resolveTask(failure);
-      },
-    );
+        return failure;
+      }
+    })();
+    this.inFlightDisposals.add(task);
+    void task.then(() => this.inFlightDisposals.delete(task));
     return task;
   }
 
