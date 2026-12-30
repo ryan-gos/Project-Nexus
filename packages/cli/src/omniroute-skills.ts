@@ -194,7 +194,7 @@ export class OmniRouteSkillAdapter implements ToolSource {
     }
     let text: string;
     try {
-      text = await this.guarded(response.text(), signal, timeoutSignal);
+      text = await this.readResponseBody(response, signal, timeoutSignal);
     } catch (cause) {
       throw this.mapTransport(signal, timeoutSignal, cause);
     }
@@ -203,14 +203,64 @@ export class OmniRouteSkillAdapter implements ToolSource {
         details: { category: "agent-failed", reason: "remote", status: response.status },
       });
     }
-    if (Buffer.byteLength(text, "utf8") > MAX_RESPONSE_BYTES) {
-      throw agentFailure("OmniRoute response exceeded the size limit", "protocol");
-    }
     try {
       return JSON.parse(text) as unknown;
     } catch (cause) {
       throw agentFailure("OmniRoute returned a non-JSON payload", "protocol", cause);
     }
+  }
+
+  private async readResponseBody(
+    response: Response,
+    signal: AbortSignal | undefined,
+    timeoutSignal: AbortSignal,
+  ): Promise<string> {
+    if (response.body === null) return "";
+
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let byteLength = 0;
+    const cancelReader = (): void => {
+      void reader.cancel().catch(() => undefined);
+    };
+    const onAbort = (): void => cancelReader();
+    const throwIfAborted = (): void => {
+      if (signal?.aborted === true || timeoutSignal.aborted) {
+        throw this.mapTransport(signal, timeoutSignal, signal?.reason ?? timeoutSignal.reason);
+      }
+    };
+    signal?.addEventListener("abort", onAbort);
+    timeoutSignal.addEventListener("abort", onAbort);
+
+    try {
+      while (true) {
+        throwIfAborted();
+        const result = await this.guarded(reader.read(), signal, timeoutSignal);
+        throwIfAborted();
+        if (result.done) break;
+
+        byteLength += result.value.byteLength;
+        if (byteLength > MAX_RESPONSE_BYTES) {
+          cancelReader();
+          throw agentFailure("OmniRoute response exceeded the size limit", "protocol");
+        }
+        chunks.push(result.value);
+      }
+    } catch (cause) {
+      cancelReader();
+      throw cause;
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
+      timeoutSignal.removeEventListener("abort", onAbort);
+    }
+
+    const bytes = new Uint8Array(byteLength);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(bytes);
   }
 
   /**
