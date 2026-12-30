@@ -153,7 +153,7 @@ describe("tool registry refresh", () => {
     assert.deepEqual(registry.toolNames("src"), ["a"]);
   });
 
-  it("allows concurrent refreshes without serializing discovery", async () => {
+  it("allows concurrent refreshes and commits only the newest request", async () => {
     let finishFirst!: (value: ToolCatalog) => void;
     let finishSecond!: (value: ToolCatalog) => void;
     const firstDiscovery = new Promise<ToolCatalog>((resolve) => {
@@ -180,7 +180,8 @@ describe("tool registry refresh", () => {
     assert.equal((await secondRefresh).version, "2.0.0");
     finishFirst(catalog("1.0.0", "first"));
     assert.equal((await firstRefresh).version, "1.0.0");
-    assert.equal(registry.catalogVersion("src"), "1.0.0");
+    assert.equal(registry.catalogVersion("src"), "2.0.0");
+    assert.deepEqual(registry.toolNames("src"), ["second"]);
   });
 
   it("refreshAll refreshes every registered source in insertion order", async () => {
