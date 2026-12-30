@@ -1201,6 +1201,11 @@ describe("vendor provider stream integrity", () => {
     assertDone(await run(probe(textFrame("abc", "length"))), "abc", "length");
   });
 
+  it("accepts successful SSE content larger than the remote error text limit", async () => {
+    const content = "x".repeat(9_000);
+    assertDone(await run(probe(textFrame(content, "stop") + DONE)), content);
+  });
+
   it("completes on finish_reason while the connection stays open, once, and cancels/releases the reader", async () => {
     const source = probe(textFrame("abc", "stop"), "open");
     const result = await run(source);
@@ -1438,7 +1443,7 @@ describe("vendor provider stream integrity", () => {
 
   it("bounds data received before an SSE error event is identified", async () => {
     const chunks = [
-      encoder.encode(`data: ${"x".repeat(9_000)}\n`),
+      encoder.encode(`data: ${"x".repeat(16_000)}\n`),
       encoder.encode("event: error\n\n"),
       encoder.encode("unread"),
     ];
@@ -1459,9 +1464,10 @@ describe("vendor provider stream integrity", () => {
       },
       { highWaterMark: 0 },
     );
-    assertFailed(await run({ body, cancelled: () => cancelled }), /size limit/);
+    const error = assertFailed(await run({ body, cancelled: () => cancelled }), /error event/);
+    assert.ok(new TextEncoder().encode((error.cause as Error).message).byteLength <= 8 * 1024);
     assert.equal(cancelled, true);
-    assert.equal(pulls, 1);
+    assert.equal(pulls, 2);
   });
 
   it("recognizes an SSE error event split across chunks and clears reader resources", async () => {
