@@ -72,7 +72,7 @@ Functions: `estimateCost(usage, pricing)`, `summarizeUsage(records, pricing?)`, 
 
 When a pricing map is supplied, `summarizeUsage()` includes `costStatus` per provider/model bucket. `estimatedCost` is omitted if nothing in the bucket could be priced; a partial value may be present as a lower bound.
 
-When `maxEstimatedCost` is enabled, `checkBudget()` fails closed if pricing is omitted or does not cover all usage. It returns `exceeded: true` with `estimatedCost:incomplete`, even if the priced portion is below the limit. It also fails closed for invalid token counters and invalid (negative or non-finite) budget limits. If a partial priced amount exceeds the limit, both the over-limit reason and `estimatedCost:incomplete` are reported. Token-only budgets remain independent of pricing.
+When `maxEstimatedCost` is enabled, `checkBudget()` fails closed when usage is present and pricing is omitted or does not cover all usage. It returns `exceeded: true` with `estimatedCost:incomplete`, even if the priced portion is below the limit. It also fails closed for invalid token counters and invalid (negative or non-finite) budget limits. If a partial priced amount exceeds the limit, both the over-limit reason and `estimatedCost:incomplete` are reported. Token-only budgets remain independent of pricing.
 
 A token counter that is negative or non-finite adds `totalTokens:invalid-usage` when a token limit is enabled, and `estimatedCost:incomplete` when a cost limit is enabled. Invalid limits produce `totalTokens:invalid-limit` or `estimatedCost:invalid-limit`. Finite aggregate overflow is treated as incomplete/unavailable rather than as a zero-cost pass.
 
