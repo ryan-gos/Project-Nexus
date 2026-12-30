@@ -563,6 +563,32 @@ describe("vendor provider adapter", () => {
     assert.equal(recorded.length, 1);
   });
 
+  it("redacts API keys and bounds remote HTTP error details", async () => {
+    const apiKey = "vendor-secret-test-key";
+    const fetch = async (): Promise<Response> =>
+      ({
+        ok: false,
+        status: 401,
+        statusText: "Unauthorized",
+        headers: {},
+        async text(): Promise<string> {
+          return `invalid credential ${apiKey}`;
+        },
+        get body() {
+          return null;
+        },
+      }) as unknown as Response;
+    const factory = createVendorProviderFactory({ apiKey, fetch });
+    const adapter = await factory.create({}, makeContext());
+    await assert.rejects(adapter.listModels!(), (error: ProviderError) => {
+      assert.equal(error.details?.status, 401);
+      assert.equal(error.message.includes(apiKey), false);
+      assert.equal((error.cause as Error).message.includes(apiKey), false);
+      assert.match(error.message, /\\[redacted\\]/);
+      return true;
+    });
+  });
+
   it("dispose is idempotent no-op", async () => {
     const factory = createVendorProviderFactory();
     const adapter = await factory.create({}, makeContext());
