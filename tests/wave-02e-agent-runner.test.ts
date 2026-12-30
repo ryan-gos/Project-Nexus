@@ -164,14 +164,16 @@ async function caughtError(promise: Promise<unknown>): Promise<unknown> {
 }
 
 describe("Wave 02-E AgentRunner: error response handling", () => {
-  it("treats an error-finished AgentResponse as a failed run", async () => {
+  it("marks an error-finished runtime run failed and emits only RunFailed", async () => {
     const env = await makeEnv(async () => ({
       output: "remote execution failed",
       finishReason: "error",
       metadata: { isError: true },
     }));
+    const handle = await env.runtime.run(AGENT_ID, { task: "trigger remote failure" });
+
     await assert.rejects(
-      env.runner.run(AGENT_ID, { task: "trigger remote failure" }),
+      handle.result(),
       (error: unknown) => {
         assert.ok(error instanceof AgentError);
         assert.equal(error.details?.category, "agent-failed");
@@ -180,6 +182,32 @@ describe("Wave 02-E AgentRunner: error response handling", () => {
         return true;
       },
     );
+
+    assert.equal(handle.state(), "failed");
+    assert.equal(env.publisher.count(AgentEventTypes.RunFailed), 1);
+    assert.equal(env.publisher.count(AgentEventTypes.RunSucceeded), 0);
+  });
+
+  it("treats an error-finished AgentResponse as a failed run", async () => {
+    const env = await makeEnv(async () => ({
+      output: "remote execution failed",
+      finishReason: "error",
+      metadata: { isError: true },
+    }));
+    await assert.rejects(
+      env.runner.run(AGENT_ID, { sessionId: SESSION_ID, task: "trigger remote failure" }),
+      (error: unknown) => {
+        assert.ok(error instanceof AgentError);
+        assert.equal(error.details?.category, "agent-failed");
+        assert.equal(error.details?.finishReason, "error");
+        assert.equal(error.details?.isError, true);
+        return true;
+      },
+    );
+    const checkpoints = await env.store.listCheckpoints(SESSION_ID);
+    assert.equal(checkpoints[1]?.state?.status, "failed");
+    assert.equal(env.publisher.count(AgentEventTypes.RunFailed), 1);
+    assert.equal(env.publisher.count(AgentEventTypes.RunSucceeded), 0);
   });
 });
 

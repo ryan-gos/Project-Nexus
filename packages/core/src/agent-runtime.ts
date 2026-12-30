@@ -128,7 +128,8 @@ function cancelledError(runId: string, category: "cancelled" | "timeout", reason
  * - `cancel()` before start transitions `created -> cancelled` and `result()` rejects `cancelled`.
  * - `cancel()` during a run aborts the signal and rejects `result()` with `AgentError` (`cancelled`).
  * - `timeoutMs` is enforced by this runtime (not the adapter) and maps to `cancelled` + category `timeout`.
- * - Adapter failures and invalid adapter responses transition to `failed` (category `agent-failed`, cause kept).
+ * - Adapter failures, invalid responses and `finishReason: "error"` transition to `failed`
+ *   (category `agent-failed`, cause kept when available).
  * - `cancel()` after a terminal state is a harmless no-op; repeated `result()` calls return the same promise.
  */
 export class AgentRunController implements AgentRunHandle {
@@ -295,6 +296,20 @@ export class AgentRunController implements AgentRunHandle {
               reject(
                 new AgentError(`Agent run "${this.runId}" returned an invalid AgentResponse`, {
                   details: { runId: this.runId, category: "agent-failed" },
+                }),
+              );
+              return;
+            }
+            if (response.finishReason === "error") {
+              this.machine.transition("failed");
+              reject(
+                new AgentError(`Agent run "${this.runId}" returned an error response`, {
+                  details: {
+                    runId: this.runId,
+                    category: "agent-failed",
+                    finishReason: response.finishReason,
+                    ...(response.metadata?.isError === true ? { isError: true } : {}),
+                  },
                 }),
               );
               return;
