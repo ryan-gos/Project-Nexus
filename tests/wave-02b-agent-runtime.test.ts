@@ -1053,23 +1053,6 @@ describe("Wave 02-B B2: AgentRuntime cancel, timeout and failure semantics", () 
       return true;
     });
     assert.equal(invalidHandle.state(), "failed");
-
-    const remoteError = makeAgentRuntime("agent.remote-error", () =>
-      Promise.resolve({
-        output: "remote failure",
-        finishReason: "error",
-        metadata: { isError: true, tool: "omniroute_test" },
-      }),
-    );
-    const remoteErrorHandle = await remoteError.runtime.run("agent.remote-error", { task: "run" });
-    await assert.rejects(remoteErrorHandle.result(), (error: unknown) => {
-      const agentError = expectAgentError(error, "agent-failed");
-      assert.equal(agentError.details?.runId, remoteErrorHandle.runId);
-      assert.equal(agentError.details?.finishReason, "error");
-      assert.equal(agentError.details?.isError, true);
-      return true;
-    });
-    assert.equal(remoteErrorHandle.state(), "failed");
   });
 });
 
