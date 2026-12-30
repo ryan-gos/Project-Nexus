@@ -439,6 +439,108 @@ describe("Wave 02-B B1: ProviderRuntime adapter lifecycle", () => {
     assert.deepEqual(fixture.calls[1], { providerId: "p-two", config: {} });
   });
 
+  it("serializes concurrent creation for the same provider and disposes the replaced adapter", async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let created = 0;
+    let disposed = 0;
+    const fixture = runtimeFixture();
+    fixture.setFactory(async (providerId) => {
+      created += 1;
+      const sequence = created;
+      if (sequence === 1) await firstGate;
+      return providerAdapter(providerId, {
+        dispose() {
+          disposed += 1;
+        },
+      });
+    });
+
+    const first = fixture.runtime.createAdapter("p-one");
+    const second = fixture.runtime.createAdapter("p-one");
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(created, 1, "the second factory call must wait for the first");
+    releaseFirst();
+    const [firstAdapter, secondAdapter] = await Promise.all([first, second]);
+
+    assert.notEqual(firstAdapter, secondAdapter);
+    assert.equal(created, 2);
+    assert.equal(disposed, 1, "the replaced adapter must be disposed exactly once");
+    assert.equal(fixture.runtime.hasAdapter("p-one"), true);
+  });
+
+  it("waits for an active invoke to settle before disposing its adapter", async () => {
+    let finishInvoke!: (response: ProviderResponse) => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    let disposed = false;
+    const fixture = runtimeFixture();
+    fixture.setFactory((providerId) =>
+      providerAdapter(providerId, {
+        invoke(req) {
+          markStarted();
+          return new Promise<ProviderResponse>((resolve) => {
+            finishInvoke = resolve;
+          });
+        },
+        dispose() {
+          disposed = true;
+        },
+      }),
+    );
+    await fixture.runtime.createAdapter("p-one");
+
+    const invocation = fixture.runtime.invoke(request("p-one", "m-1"));
+    await started;
+    const disposal = fixture.runtime.disposeAdapter("p-one");
+    await Promise.resolve();
+    assert.equal(disposed, false, "adapter must remain alive while invoke is pending");
+
+    finishInvoke({ content: "ok", finishReason: "stop", model: request("p-one", "m-1").model });
+    await invocation;
+    assert.equal(await disposal, true);
+    assert.equal(disposed, true);
+  });
+
+  it("waits for an active stream to finish before disposeAll releases its adapter", async () => {
+    let finishStream!: () => void;
+    let disposed = false;
+    const streamGate = new Promise<void>((resolve) => {
+      finishStream = resolve;
+    });
+    const fixture = runtimeFixture();
+    fixture.setFactory((providerId) =>
+      providerAdapter(providerId, {
+        async *stream(req) {
+          yield { type: "start", model: req.model };
+          await streamGate;
+          yield { type: "done", response: { content: "ok", finishReason: "stop" } };
+        },
+        dispose() {
+          disposed = true;
+        },
+      }),
+    );
+    await fixture.runtime.createAdapter("p-one");
+
+    const iterator = fixture.runtime.stream(request("p-one", "m-1"))[Symbol.asyncIterator]();
+    assert.equal((await iterator.next()).value?.type, "start");
+    const disposal = fixture.runtime.disposeAll();
+    await Promise.resolve();
+    assert.equal(disposed, false, "adapter must remain alive while stream is active");
+
+    finishStream();
+    assert.equal((await iterator.next()).value?.type, "done");
+    assert.equal((await iterator.next()).done, true);
+    await disposal;
+    assert.equal(disposed, true);
+  });
+
   it("re-creation creates the replacement first, disposes the previous adapter and clears the catalog", async () => {
     const order: string[] = [];
     let sequence = 0;
