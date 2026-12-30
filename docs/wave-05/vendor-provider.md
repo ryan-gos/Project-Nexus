@@ -20,11 +20,12 @@
 type VendorAuthType = "header" | "bearer" | "none";
 
 interface VendorProviderOptions {
+  toolCallIdentity?: "incremental" | "repeated"; // default incremental
   baseUrl?: string;                 // default https://api.openai.com/v1
   apiKey?: string;                  // default process.env.VENDOR_API_KEY
   modelCatalog?: readonly string[]; // reserved
   auth?: { type?: VendorAuthType; headerName?: string }; // default bearer Authorization
-  fetch?: typeof fetch;             // injectable; default node:fetch
+  fetch?: typeof fetch;             // injectable; default global fetch
 }
 
 const vendorProviderDescriptor: ProviderDescriptor; // id vendor.openai-compatible
@@ -32,7 +33,9 @@ const vendorProviderDescriptor: ProviderDescriptor; // id vendor.openai-compatib
 function createVendorProviderFactory(options?: VendorProviderOptions): ProviderFactory;
 ```
 
-Descriptor:
+For streamed tool-call identity fields (`id` and `function.name`), `incremental` appends non-empty fragments; `repeated` treats each value as the complete identity and rejects a changed value. The mode is explicit and is never inferred from provider data.
+
+## Descriptor
 
 | Field | Value |
 | --- | --- |
@@ -44,17 +47,21 @@ Descriptor:
 
 ## Behavior
 
-- `listModels()` — `GET <baseUrl>/models`; maps `response.data[]` to `ModelMetadata[]`.
-- `invoke()` — `POST <baseUrl>/chat/completions` (`stream: false`); maps `choices[0].message.content` → `content`, `finish_reason` → `finishReason`, `tool_calls[]` → `toolCalls`, `usage.*` tokens → `usage.*` non-negative fields.
-- `stream()` — `POST <baseUrl>/chat/completions` (`stream: true`, `Accept: text/event-stream`); parses OpenAI SSE `data: {...}` lines into `start`/`delta`/`done` events; `data: [DONE]` terminates.
+- `listModels()` — `GET <baseUrl>/models`; maps `response.data[]` to `ModelMetadata[]`, skipping entries without a non-empty `id`.
+- `invoke()` — `POST <baseUrl>/chat/completions` (`stream: false`); maps message content, finish reason, tool calls, model and non-negative finite usage counters.
+- `stream()` — `POST <baseUrl>/chat/completions` (`stream: true`, `Accept: text/event-stream`); parses SSE `data:` frames into `start`/`delta`/`tool-call`/`done` events. Tool-call fragments are accumulated by index and validated before emission. Missing/invalid tool identity or malformed/non-object arguments fail the stream.
+- A `data: [DONE]` frame completes immediately. Otherwise, a `finish_reason` is required before EOF can be treated as a successful completion; EOF without it is a `provider-failed` error, not a successful `done`.
+- When a finish reason arrives before usage, the adapter waits up to **250 ms** for a usage frame. If usage arrives, it completes immediately; if the grace period expires, it cancels the reader and completes with the usage available (which may be absent). A stream that reaches EOF after a finish reason also completes.
+- Malformed SSE JSON and in-band `error` payloads become `ProviderError` (`provider-failed`). A missing response body or reader failure also fails the request.
+- Abort signals produce a `cancelled` `ProviderError`; abort and consumer cleanup cancel the response reader, clear the grace timer, and release the reader lock.
 - `healthCheck()` — returns `healthy` without network.
 - `dispose()` — idempotent no-op.
 
 ## Auth/error mapping rules
 
-- Thrown `fetch` → `ProviderError`, `details.category = "provider-failed"`, `cause` preserved; no retry.
-- HTTP non-2xx → `ProviderError`, `details.category = "provider-failed"`, `details.status` set; `cause` carries body text.
-- `auth.header` sends `apiKey` under `headerName`; `auth.bearer` sends `Bearer <apiKey>`; `auth.none` sends no header. Defaults to bearer `Authorization`.
+- Thrown `fetch` → `ProviderError`, `details.category = "provider-failed"`, original `cause` preserved; no retry.
+- HTTP non-2xx → `ProviderError`, `details.category = "provider-failed"`, `details.status` set; response body is retained as the cause.
+- `auth.header` sends `apiKey` under `headerName`; `auth.bearer` sends `Bearer <apiKey>`; `auth.none` sends no auth header. Defaults to bearer `Authorization`.
 
 ## Validation
 
