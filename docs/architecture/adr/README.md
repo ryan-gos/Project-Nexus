@@ -40,6 +40,9 @@ ADRs record accepted architecture decisions for Project Nexus. The Wave 01 basel
 | ADR-030 | SSE transport encoding for StreamFrame | — (Wave 04) | Accepted |
 | ADR-031 | Provider adapter conformance kit and recorded fixtures | — (Wave 04) | Accepted |
 | ADR-032 | Optimistic session revision (0003_session_revisions) | — (Wave 04) | Accepted |
+| ADR-033 | Vendor OpenAI-compatible provider adapter | — (Wave 05 H1) | Accepted |
+| ADR-035 | Session↔agent bridge with tool policy filtering | — (Wave 05 H3) | Accepted |
+| ADR-036 | Cost & Budget Tracking (token usage estimation and budget checks) | — (Wave 05) | Accepted |
 | ADR-037 | OmniRoute skill adapter and Nexus tool registry | — (Wave 05) | Accepted |
 | ADR-038 | Serialize operations on one SQLite connection | — (Wave 05) | Accepted |
 
