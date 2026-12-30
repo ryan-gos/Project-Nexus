@@ -25,6 +25,8 @@ const DEFAULT_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_AUTH_TYPE: "header" | "bearer" | "none" = "bearer";
 const DEFAULT_HEADER_NAME = "Authorization";
 const STREAM_USAGE_GRACE_MS = 250;
+const MAX_ERROR_BODY_BYTES = 8 * 1024;
+const MAX_PENDING_SSE_EVENT_BYTES = 64 * 1024;
 
 export type VendorAuthType = "header" | "bearer" | "none";
 
@@ -369,7 +371,7 @@ function cancelledError(signal: AbortSignal): ProviderError {
 }
 
 /** Parses one SSE `data:` payload, rejecting corrupt JSON and in-band error objects. */
-function parseStreamData(data: string): unknown {
+function parseStreamData(data: string, options: VendorProviderOptions): unknown {
   let parsed: unknown;
   try {
     parsed = JSON.parse(data) as unknown;
@@ -379,12 +381,85 @@ function parseStreamData(data: string): unknown {
   if (isRecord(parsed) && parsed["error"] !== undefined && parsed["error"] !== null) {
     const error = parsed["error"];
     const message = isRecord(error) ? error["message"] : error;
+    const detail = isNonEmptyString(message) ? redactRemoteText(message, options) : "";
     throw throwProviderError(
-      `Vendor provider stream reported an error${isNonEmptyString(message) ? `: ${message}` : ""}`,
-      { cause: error },
+      `Vendor provider stream reported an error${detail.length > 0 ? `: ${detail}` : ""}`,
+      { cause: new ProviderError(detail || "Vendor provider stream reported an error", { retryable: false }) },
     );
   }
   return parsed;
+}
+
+function utf8ByteLength(value: string): number {
+  let bytes = 0;
+  for (const character of value) {
+    const codePoint = character.codePointAt(0)!;
+    bytes += codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+  }
+  return bytes;
+}
+
+function truncateUtf8(value: string, maxBytes: number): string {
+  let bytes = 0;
+  let result = "";
+  for (const character of value) {
+    const characterBytes = utf8ByteLength(character);
+    if (bytes + characterBytes > maxBytes) break;
+    result += character;
+    bytes += characterBytes;
+  }
+  return result;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function redactRemoteText(value: string, options: VendorProviderOptions): string {
+  const apiKey = options.apiKey;
+  if (apiKey === undefined || apiKey.length === 0) return truncateUtf8(value, MAX_ERROR_BODY_BYTES);
+
+  let redacted = value.split(apiKey).join("[redacted]");
+  const escapedCharacters = apiKey.split("").map((character) => {
+    const alternatives = new Set([
+      escapeRegExp(character),
+      escapeRegExp(JSON.stringify(character).slice(1, -1)),
+      escapeRegExp(`\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`),
+      ...(character === "/" ? [escapeRegExp("\\/")] : []),
+    ]);
+    return `(?:${[...alternatives].join("|")})`;
+  });
+  redacted = redacted.replace(new RegExp(escapedCharacters.join(""), "g"), "[redacted]");
+  return truncateUtf8(redacted, MAX_ERROR_BODY_BYTES);
+}
+
+async function readErrorBody(response: Response, options: VendorProviderOptions): Promise<string> {
+  const reader = response.body?.getReader();
+  if (reader === undefined) return "";
+
+  const decoder = new TextDecoder();
+  let body = "";
+  let totalBytes = 0;
+  try {
+    while (totalBytes < MAX_ERROR_BODY_BYTES) {
+      const result = await reader.read();
+      if (result.done) break;
+      const remaining = MAX_ERROR_BODY_BYTES - totalBytes;
+      const chunk = result.value.subarray(0, remaining);
+      body += decoder.decode(chunk, { stream: true });
+      totalBytes += chunk.byteLength;
+      if (result.value.byteLength > remaining || totalBytes === MAX_ERROR_BODY_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+    }
+  } catch {
+    // Preserve the bounded portion already received; the HTTP status remains authoritative.
+  } finally {
+    body += decoder.decode();
+    reader.releaseLock();
+  }
+  return redactRemoteText(body, options);
 }
 
 async function requestJson<T>(options: VendorProviderOptions, path: string, init?: RequestInit): Promise<T> {
@@ -406,10 +481,11 @@ async function requestJson<T>(options: VendorProviderOptions, path: string, init
     );
   }
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
+    const body = await readErrorBody(response, options);
+    const detail = body.length > 0 ? body : redactRemoteText(response.statusText, options);
     throw throwProviderError(
-      `Vendor provider request failed with HTTP ${response.status}: ${body.length > 0 ? body : response.statusText}`,
-      { category: "provider-failed", status: response.status, cause: new ProviderError(body, { retryable: false }), retryable: false },
+      `Vendor provider request failed with HTTP ${response.status}: ${detail}`,
+      { category: "provider-failed", status: response.status, cause: new ProviderError(detail, { retryable: false }), retryable: false },
     );
   }
   return (await response.json()) as T;
@@ -438,10 +514,11 @@ async function requestStream(
     );
   }
   if (!response.ok) {
-    const body = await response.text().catch(() => "");
+    const body = await readErrorBody(response, options);
+    const detail = body.length > 0 ? body : redactRemoteText(response.statusText, options);
     throw throwProviderError(
-      `Vendor provider stream request failed with HTTP ${response.status}: ${body.length > 0 ? body : response.statusText}`,
-      { category: "provider-failed", status: response.status, cause: new ProviderError(body, { retryable: false }), retryable: false },
+      `Vendor provider stream request failed with HTTP ${response.status}: ${detail}`,
+      { category: "provider-failed", status: response.status, cause: new ProviderError(detail, { retryable: false }), retryable: false },
     );
   }
   const stream = response.body;
@@ -593,29 +670,40 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
       signal?.addEventListener("abort", cancelReader, { once: true });
       let eventType = "";
       let eventData: string[] = [];
+      let eventDataByteLength = 0;
+      const throwSseErrorEvent = (data: string): never => {
+        const detail = redactRemoteText(data, options);
+        cancelReader();
+        throw throwProviderError(
+          `Vendor provider stream reported an error event${detail.length > 0 ? `: ${detail}` : ""}`,
+          { ...(detail.length > 0 ? { cause: new ProviderError(detail, { retryable: false }) } : {}) },
+        );
+      };
+      const throwOversizedSseEvent = (): never => {
+        cancelReader();
+        throw throwProviderError("Vendor provider stream event exceeded the size limit", {});
+      };
       function* processSseEvent(): Generator<ProviderStreamEvent, "continue" | "done"> {
         if (eventData.length === 0) {
           if (eventType === "error") {
             eventType = "";
-            throw throwProviderError("Vendor provider stream reported an error event", {});
+            throwSseErrorEvent("");
           }
           eventType = "";
           return "continue";
         }
         const data = eventData.join("\n");
         eventData = [];
+        eventDataByteLength = 0;
         const currentEventType = eventType;
         eventType = "";
         if (currentEventType === "error") {
-          throw throwProviderError(
-            `Vendor provider stream reported an error event${data.length > 0 ? `: ${data}` : ""}`,
-            {},
-          );
+          throwSseErrorEvent(data);
         }
         if (data === "[DONE]") {
           return "done";
         }
-        const parsed = parseStreamData(data);
+        const parsed = parseStreamData(data, options);
         if (!isRecord(parsed)) return "continue";
         if (isRecord(parsed["usage"]) && streamedUsage === undefined) {
           const usage = mapUsage(parsed["usage"]);
@@ -685,31 +773,78 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
           }
           const { value, done } = readResult;
           throwIfAborted();
-          // Terminate a final line that arrived without a newline.
-          buffer += done ? `${decoder.decode()}\n` : decoder.decode(value, { stream: true });
-          let newlineIndex: number;
-          while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
-            throwIfAborted();
-            const line = buffer.slice(0, newlineIndex);
-            buffer = buffer.slice(newlineIndex + 1);
-            const trimmed = line.trim();
-            if (trimmed === "") {
-              const status = yield* processSseEvent();
-              if (status === "done") {
-                yield* finish();
-                return;
+          const chunk = value ?? new Uint8Array();
+          let offset = 0;
+          let flushed = false;
+          while (done ? !flushed : offset < chunk.byteLength) {
+            if (done) {
+              buffer += `${decoder.decode()}\n`;
+              flushed = true;
+            } else {
+              const size = Math.min(eventType === "error" ? 1 : 1024, chunk.byteLength - offset);
+              buffer += decoder.decode(chunk.subarray(offset, offset + size), { stream: true });
+              offset += size;
+            }
+            let newlineIndex: number;
+            while ((newlineIndex = buffer.indexOf("\n")) !== -1) {
+              throwIfAborted();
+              const line = buffer.slice(0, newlineIndex);
+              buffer = buffer.slice(newlineIndex + 1);
+              const trimmed = line.trim();
+              if (trimmed === "") {
+                const status = yield* processSseEvent();
+                if (status === "done") {
+                  yield* finish();
+                  return;
+                }
+                continue;
               }
-              continue;
+              if (trimmed.startsWith("event:")) {
+                eventType = trimmed.slice(6).trim();
+                if (eventType === "error" && eventDataByteLength > MAX_ERROR_BODY_BYTES) {
+                  throwSseErrorEvent(eventData.join("\n"));
+                }
+                continue;
+              }
+              if (!trimmed.startsWith("data:")) continue;
+              let data = line.slice(5);
+              if (data.startsWith(" ")) data = data.slice(1);
+              data = data.replace(/\r$/, "");
+              if (data !== "") {
+                const nextByteLength =
+                  eventDataByteLength + (eventData.length > 0 ? 1 : 0) + utf8ByteLength(data);
+                const dataLimit = eventType === "error" ? MAX_ERROR_BODY_BYTES : MAX_PENDING_SSE_EVENT_BYTES;
+                if (nextByteLength > dataLimit) {
+                  if (eventType === "error") throwSseErrorEvent([...eventData, data].join("\n"));
+                  throwOversizedSseEvent();
+                }
+                eventData.push(data);
+                eventDataByteLength = nextByteLength;
+              }
             }
-            if (trimmed.startsWith("event:")) {
-              eventType = trimmed.slice(6).trim();
-              continue;
+            if (buffer.length > 0 && (eventData.length > 0 || buffer.startsWith("data:") || "data:".startsWith(buffer))) {
+              let pendingData: string;
+              if (buffer.startsWith("data:")) {
+                pendingData = buffer.slice(5);
+                if (pendingData.startsWith(" ")) pendingData = pendingData.slice(1);
+                pendingData = pendingData.replace(/\r$/, "");
+              } else if ("data:".startsWith(buffer)) {
+                pendingData = "";
+              } else {
+                pendingData = buffer;
+              }
+              const pendingByteLength =
+                eventDataByteLength +
+                (eventData.length > 0 && pendingData.length > 0 ? 1 : 0) +
+                utf8ByteLength(pendingData);
+              const dataLimit = eventType === "error" ? MAX_ERROR_BODY_BYTES : MAX_PENDING_SSE_EVENT_BYTES;
+              if (pendingByteLength > dataLimit) {
+                if (eventType === "error") {
+                  throwSseErrorEvent([...eventData, pendingData].filter((entry) => entry.length > 0).join("\n"));
+                }
+                throwOversizedSseEvent();
+              }
             }
-            if (!trimmed.startsWith("data:")) continue;
-            let data = line.slice(5);
-            if (data.startsWith(" ")) data = data.slice(1);
-            data = data.replace(/\r$/, "");
-            if (data !== "") eventData.push(data);
           }
           // SSE events are dispatched on a blank line. If the stream EOFs with a
           // final unterminated event, process that buffered data once for parity

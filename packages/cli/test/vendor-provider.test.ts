@@ -47,13 +47,13 @@ function makeFakeFetch(recorded: RecordedCall[], response: FakeResponse): typeof
         statusText: response.statusText,
         headers: response.headers,
         async text(): Promise<string> {
-          return "error body";
+          return response.text?.() ?? "error body";
         },
         async json(): Promise<unknown> {
           return { error: { message: "boom" } };
         },
         get body() {
-          return null;
+          return response.body ?? null;
         },
       } as unknown as Response;
     }
@@ -563,6 +563,160 @@ describe("vendor provider adapter", () => {
     assert.equal(recorded.length, 1);
   });
 
+  it("redacts API keys and bounds remote HTTP error details", async () => {
+    const apiKey = "vendor-secret-test-key";
+    const fetch = async (): Promise<Response> =>
+      ({
+        ok: false,
+        status: 401,
+        statusText: "Unauthorized",
+        headers: {},
+        async text(): Promise<string> {
+          return `invalid credential ${apiKey}`;
+        },
+        get body() {
+          return new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(`invalid credential ${apiKey}`));
+              controller.close();
+            },
+          });
+        },
+      }) as unknown as Response;
+    const factory = createVendorProviderFactory({ apiKey, fetch });
+    const adapter = await factory.create({}, makeContext());
+    await assert.rejects(adapter.listModels!(), (error: ProviderError) => {
+      assert.equal(error.details?.status, 401);
+      assert.equal(error.message.includes(apiKey), false);
+      assert.equal((error.cause as Error).message.includes(apiKey), false);
+      assert.ok(error.message.includes("[redacted]"));
+      return true;
+    });
+  });
+
+  it("bounds oversized HTTP error bodies and cancels the response reader", async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("x".repeat(10_000)));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const fetch = makeFakeFetch([], {
+      ok: false,
+      status: 502,
+      statusText: "Bad Gateway",
+      headers: {},
+      body,
+    });
+    const adapter = await createVendorProviderFactory({ fetch }).create({}, makeContext());
+    await assert.rejects(adapter.listModels!(), (error: ProviderError) => {
+      const detail = (error.cause as Error).message;
+      assert.equal(new TextEncoder().encode(detail).byteLength, 8 * 1024);
+      return true;
+    });
+    assert.equal(cancelled, true);
+  });
+
+  it("keeps HTTP error details within a UTF-8 byte boundary", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(`${"a".repeat(8191)}€`));
+        controller.close();
+      },
+    });
+    const fetch = makeFakeFetch([], {
+      ok: false,
+      status: 500,
+      statusText: "Internal Server Error",
+      headers: {},
+      body,
+    });
+    const adapter = await createVendorProviderFactory({ fetch }).create({}, makeContext());
+    await assert.rejects(adapter.listModels!(), (error: ProviderError) => {
+      const detail = (error.cause as Error).message;
+      assert.equal(detail, "a".repeat(8191));
+      assert.ok(new TextEncoder().encode(detail).byteLength <= 8 * 1024);
+      return true;
+    });
+  });
+
+  it("redacts API keys in JSON-escaped HTTP error text", async () => {
+    const apiKey = 'vendor"secret';
+    const escapedKey = JSON.stringify(apiKey).slice(1, -1);
+    const fetch = makeFakeFetch([], {
+      ok: false,
+      status: 401,
+      statusText: "Unauthorized",
+      headers: {},
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`invalid key: ${escapedKey}`));
+          controller.close();
+        },
+      }),
+    });
+    const adapter = await createVendorProviderFactory({ apiKey, fetch }).create({}, makeContext());
+    await assert.rejects(adapter.listModels!(), (error: ProviderError) => {
+      assert.equal(error.message.includes(escapedKey), false);
+      assert.equal(error.message.includes(apiKey), false);
+      assert.ok(error.message.includes("[redacted]"));
+      return true;
+    });
+  });
+
+  it("redacts API keys with JSON-escaped slashes", async () => {
+    const apiKey = "a/b";
+    const escapedKey = "a\\/b";
+    const fetch = makeFakeFetch([], {
+      ok: false,
+      status: 401,
+      statusText: "Unauthorized",
+      headers: {},
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`invalid key: ${escapedKey}`));
+          controller.close();
+        },
+      }),
+    });
+    const adapter = await createVendorProviderFactory({ apiKey, fetch }).create({}, makeContext());
+    await assert.rejects(adapter.listModels!(), (error: ProviderError) => {
+      assert.equal(error.message.includes(escapedKey), false);
+      assert.equal(error.message.includes(apiKey), false);
+      assert.ok(error.message.includes("[redacted]"));
+      return true;
+    });
+  });
+
+  it("does not call text() when an HTTP error response has no body", async () => {
+    const apiKey = "vendor-secret";
+    let textCalls = 0;
+    const fetch = async (): Promise<Response> =>
+      ({
+        ok: false,
+        status: 503,
+        statusText: `unavailable ${apiKey}`,
+        headers: {},
+        async text(): Promise<string> {
+          textCalls += 1;
+          return apiKey;
+        },
+        get body() {
+          return null;
+        },
+      }) as unknown as Response;
+    const adapter = await createVendorProviderFactory({ apiKey, fetch }).create({}, makeContext());
+    await assert.rejects(adapter.listModels!(), (error: ProviderError) => {
+      assert.equal(error.message.includes(apiKey), false);
+      assert.ok(error.message.includes("[redacted]"));
+      return true;
+    });
+    assert.equal(textCalls, 0);
+  });
+
   it("dispose is idempotent no-op", async () => {
     const factory = createVendorProviderFactory();
     const adapter = await factory.create({}, makeContext());
@@ -759,6 +913,18 @@ describe("vendor provider streaming tool calls", () => {
       7,
     );
     assertCalls(events, [{ id: "call_1", name: "get_weather", arguments: { city: "上海" } }]);
+  });
+
+  it("accepts a successful tool-call SSE frame larger than the error text limit", async () => {
+    const text = "x".repeat(9_000);
+    const argumentsValue = JSON.stringify({ text });
+    const events = await collect(
+      sse(
+        frame([{ index: 0, id: "call-large", function: { name: "read", arguments: argumentsValue } }]),
+        finished,
+      ),
+    );
+    assertCalls(events, [{ id: "call-large", name: "read", arguments: { text } }]);
   });
 
   it("keeps interleaved parallel calls apart and emits them in index order", async () => {
@@ -972,9 +1138,13 @@ describe("vendor provider stream integrity", () => {
     return { body, cancelled: () => cancelled };
   }
 
-  async function adapterFor(body: ReadableStream<Uint8Array>, recorded: RecordedCall[] = []) {
+  async function adapterFor(
+    body: ReadableStream<Uint8Array>,
+    recorded: RecordedCall[] = [],
+    apiKey?: string,
+  ) {
     const fetch = makeFakeFetch(recorded, { ok: true, status: 200, statusText: "OK", headers: {}, body });
-    return await createVendorProviderFactory({ fetch }).create({}, makeContext());
+    return await createVendorProviderFactory({ fetch, ...(apiKey !== undefined ? { apiKey } : {}) }).create({}, makeContext());
   }
 
   /** Fails instead of hanging when a stream never settles. */
@@ -990,8 +1160,8 @@ describe("vendor provider stream integrity", () => {
     }
   }
 
-  async function run(source: Probe): Promise<{ events: ProviderStreamEvent[]; error?: unknown }> {
-    const adapter = await adapterFor(source.body);
+  async function run(source: Probe, apiKey?: string): Promise<{ events: ProviderStreamEvent[]; error?: unknown }> {
+    const adapter = await adapterFor(source.body, [], apiKey);
     const events: ProviderStreamEvent[] = [];
     try {
       await within(
@@ -1041,6 +1211,11 @@ describe("vendor provider stream integrity", () => {
 
   it("accepts a finish_reason without [DONE]", async () => {
     assertDone(await run(probe(textFrame("abc", "length"))), "abc", "length");
+  });
+
+  it("accepts successful SSE content larger than the remote error text limit", async () => {
+    const content = "x".repeat(9_000);
+    assertDone(await run(probe(`event: message\n${textFrame(content, "stop")}${DONE}`)), content);
   });
 
   it("completes on finish_reason while the connection stays open, once, and cancels/releases the reader", async () => {
@@ -1171,6 +1346,29 @@ describe("vendor provider stream integrity", () => {
     });
   }
 
+  it("redacts API keys from SSE JSON error payloads", async () => {
+    const apiKey = 'vendor"secret';
+    const escapedKey = JSON.stringify(apiKey).slice(1, -1);
+    const error = assertFailed(
+      await run(probe(`data: ${JSON.stringify({ error: { message: `invalid ${escapedKey}` } })}\n\n`), apiKey),
+      /invalid/,
+    );
+    assert.equal(error.message.includes(escapedKey), false);
+    assert.equal(error.message.includes(apiKey), false);
+    assert.ok(error.message.includes("[redacted]"));
+    assert.equal((error.cause as Error).message.includes(apiKey), false);
+  });
+
+  it("bounds and cancels a named message event with an oversized in-band error", async () => {
+    const message = `upstream ${"x".repeat(10_000)}`;
+    const source = probe(
+      `event: message\ndata: ${JSON.stringify({ error: { message } })}\n\n` + DONE,
+    );
+    const error = assertFailed(await run(source), /reported an error/);
+    assert.ok(new TextEncoder().encode((error.cause as Error).message).byteLength <= 8 * 1024);
+    assert.equal(source.cancelled(), true);
+  });
+
   it("rejects an SSE event: error frame even when its payload has no error property", async () => {
     const source = probe(
       textFrame("a") + 'event: error\ndata: {"message":"upstream overloaded"}\n\n' + DONE,
@@ -1195,6 +1393,103 @@ describe("vendor provider stream integrity", () => {
     const source = probe('data: {"message":"upstream overloaded"}\nevent: error\n\n' + DONE);
     assertFailed(await run(source), /error event.*upstream overloaded/i);
     assert.equal(source.cancelled(), true);
+  });
+
+  it("redacts and bounds SSE error event details", async () => {
+    const apiKey = 'vendor"secret';
+    const escapedKey = JSON.stringify(apiKey).slice(1, -1);
+    const source = probe(`event: error\ndata: ${escapedKey}${"x".repeat(9_000)}\n\n` + DONE);
+    const error = assertFailed(await run(source, apiKey), /error event/);
+    assert.equal(error.message.includes(escapedKey), false);
+    assert.equal(error.message.includes(apiKey), false);
+    assert.ok(error.message.includes("[redacted]"));
+    assert.ok(new TextEncoder().encode((error.cause as Error).message).byteLength <= 8 * 1024);
+    assert.equal(source.cancelled(), true);
+  });
+
+  it("cancels a huge SSE error line without reading later chunks", async () => {
+    const chunks = [
+      encoder.encode("event: error\n"),
+      encoder.encode(`data: ${"x".repeat(9_000)}\n\n`),
+      encoder.encode("unread"),
+    ];
+    let nextChunk = 0;
+    let pulls = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulls += 1;
+          const chunk = chunks[nextChunk++];
+          if (chunk === undefined) controller.close();
+          else controller.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    assertFailed(await run({ body, cancelled: () => cancelled }), /error event/);
+    assert.equal(cancelled, true);
+    assert.equal(pulls, 2);
+  });
+
+  it("bounds an unterminated SSE error line and cancels before another read", async () => {
+    const chunks = [
+      encoder.encode("event: error\n"),
+      encoder.encode(`data: ${"x".repeat(9_000)}`),
+      encoder.encode("unread"),
+    ];
+    let nextChunk = 0;
+    let pulls = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulls += 1;
+          const chunk = chunks[nextChunk++];
+          if (chunk === undefined) controller.close();
+          else controller.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    assertFailed(await run({ body, cancelled: () => cancelled }), /error event/);
+    assert.equal(cancelled, true);
+    assert.equal(pulls, 2);
+  });
+
+  it("bounds data received before an SSE error event is identified", async () => {
+    const chunks = [
+      encoder.encode(`data: ${"x".repeat(16_000)}\n`),
+      encoder.encode("event: error\n\n"),
+      encoder.encode("unread"),
+    ];
+    let nextChunk = 0;
+    let pulls = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulls += 1;
+          const chunk = chunks[nextChunk++];
+          if (chunk === undefined) controller.close();
+          else controller.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const error = assertFailed(await run({ body, cancelled: () => cancelled }), /error event/);
+    assert.ok(new TextEncoder().encode((error.cause as Error).message).byteLength <= 8 * 1024);
+    assert.equal(cancelled, true);
+    assert.equal(pulls, 2);
   });
 
   it("recognizes an SSE error event split across chunks and clears reader resources", async () => {
