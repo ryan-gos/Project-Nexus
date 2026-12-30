@@ -19,7 +19,7 @@ Add one additive core module, `packages/core/src/cost-budget.ts`, re-exported fr
 interface ModelPricing {
   inputPer1k?: number;
   outputPer1k?: number;
-  totalPer1k?: number;            // when set, prices totalTokens (or input+output)
+  totalPer1k?: number;
 }
 interface UsageRecord {
   providerId: string;
@@ -37,6 +37,7 @@ interface CostSummary {
   outputTokens: number;
   totalTokens: number;
   estimatedCost?: number;
+  costStatus?: "complete" | "partial" | "unavailable";
 }
 interface BudgetLimit {
   maxTotalTokens?: number;
@@ -46,43 +47,37 @@ interface BudgetCheckResult {
   exceeded: boolean;
   totalTokens: number;
   estimatedCost?: number;
-  reasons: readonly string[];    // e.g. "totalTokens:123>100", "estimatedCost:1.5>1"
-}
-
-function estimateCost(usage: ProviderTokenUsage, pricing: ModelPricing): number;
-function summarizeUsage(
-  records: readonly UsageRecord[],
-  pricing?: Readonly<Record<string, ModelPricing>>,
-): CostSummary[];
-function checkBudget(
-  records: readonly UsageRecord[],
-  limit: BudgetLimit,
-  pricing?: Readonly<Record<string, ModelPricing>>,
-): BudgetCheckResult;
-class UsageTracker {
-  record(record: UsageRecord): number;
-  records(): readonly UsageRecord[];
-  summary(pricing?: Readonly<Record<string, ModelPricing>>): CostSummary[];
-  check(limit: BudgetLimit, pricing?: Readonly<Record<string, ModelPricing>>): BudgetCheckResult;
-  reset(): void;
+  costStatus?: "complete" | "partial" | "unavailable";
+  reasons: readonly string[];
 }
 ```
 
-### 2. Rules
+Functions: `estimateCost(usage, pricing)`, `summarizeUsage(records, pricing?)`, `checkBudget(records, limit, pricing?)`. `UsageTracker` is an in-memory recorder with `record`, `records`, `summary`, `check` and `reset`.
 
-- `estimateCost`: `totalPer1k` prices `totalTokens ?? input+output` when set; otherwise input/output per-1k rates apply to their own counters. Missing rates or missing token counts contribute 0; negatives clamp to 0.
-- `summarizeUsage`: groups by `providerId` then `modelId`; pricing lookup key `${providerId}/${modelId}` then bare `providerId`; `estimatedCost` undefined when no pricing matches; all token counts coerced to >= 0.
-- `checkBudget`: sums all records; `reasons` non-empty exactly when exceeded (`"totalTokens:N>M"` / `"estimatedCost:X>Y"`).
-- `UsageTracker`: in-memory only; `reset()` clears all records.
+### 2. Pricing and estimate semantics
 
-## Conformance
+- `totalPer1k`, when supplied, prices `totalTokens`; if totalTokens is absent, input + output is used.
+- Otherwise, input and output counters are priced independently using `inputPer1k` and `outputPer1k`.
+- Missing rates and missing token counts contribute zero to the raw `estimateCost()` result. Negative, NaN and infinite token counters are normalized to zero by that raw estimator.
+- Every supplied rate must be finite and non-negative. `estimateCost()` throws `ValidationError` for an invalid rate.
+- Pricing lookup for summaries/checks uses `${providerId}/${modelId}` first, then `providerId`.
 
-- `packages/core/test/cost-budget.test.ts` — 17 tests, all pass.
-- `packages/core/src/index.ts` — +1 re-export line (`export * from "./cost-budget.js";`).
-- Boundary-pin tests in `tests/wave-0{2,3,4}-boundaries.test.ts` hardcode prior-wave file counts/export lists and treat `cost-budget.ts` as an unexpected addition; these need updating to include the Wave 05 H4 module (reported, not edited per additive-only scope).
+### 3. Cost coverage and fail-closed budgets
 
-## Risks / gaps
+`CostStatus` is a runtime result value (not a separately exported public type):
 
-- Pricing is caller-supplied and not persisted or versioned; stale pricing silently changes `estimatedCost`.
+- `complete`: all usage in the assessed records is covered by valid pricing and sufficient token counters.
+- `partial`: some usage is priced, but the estimate is only a lower bound.
+- `unavailable`: no usage could be priced.
+
+When a pricing map is supplied, `summarizeUsage()` includes `costStatus` per provider/model bucket. `estimatedCost` is omitted if nothing in the bucket could be priced; a partial value may be present as a lower bound.
+
+When `maxEstimatedCost` is enabled, `checkBudget()` fails closed if pricing is omitted or does not cover all usage. It returns `exceeded: true` with `estimatedCost:incomplete`, even if the priced portion is below the limit. It also fails closed for invalid token counters and invalid (negative or non-finite) budget limits. If a partial priced amount exceeds the limit, both the over-limit reason and `estimatedCost:incomplete` are reported. Token-only budgets remain independent of pricing.
+
+A token counter that is negative or non-finite adds `totalTokens:invalid-usage` when a token limit is enabled, and `estimatedCost:incomplete` when a cost limit is enabled. Invalid limits produce `totalTokens:invalid-limit` or `estimatedCost:invalid-limit`. Finite aggregate overflow is treated as incomplete/unavailable rather than as a zero-cost pass.
+
+### 4. Tests and consequences
+
+- `packages/core/test/cost-budget.test.ts` covers raw estimation, provider/model grouping, pricing fallback, coverage statuses, fail-closed behavior, invalid usage/rates/limits and tracker lifecycle.
+- Pricing is caller-supplied and is not persisted or versioned; stale pricing can change estimates.
 - `UsageTracker` is in-memory only; no `SessionStore`/DB persistence (intentional per additive scope).
-- Negative/NaN/Infinite token counts are coerced to 0 rather than rejected.
