@@ -366,6 +366,94 @@ describe("ProviderRuntime adapter lifecycle", () => {
     assert.equal(runtime.hasAdapter("acme"), false);
   });
 
+  it("waits for an in-flight disposeAdapter and aggregates its failure", async () => {
+    const { runtime, registry } = makeRuntime();
+    const pendingDispose = deferred<void>();
+    const cause = new Error("adapter close failed");
+    registry.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          async dispose() {
+            await pendingDispose.promise;
+            throw cause;
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("acme");
+
+    const disposingAdapter = runtime.disposeAdapter("acme");
+    const adapterFailure = assert.rejects(disposingAdapter, (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.cause, cause);
+      return true;
+    });
+    let disposeAllSettled = false;
+    const disposingAll = runtime.disposeAll().then(
+      () => {
+        disposeAllSettled = true;
+      },
+      (error: unknown) => {
+        disposeAllSettled = true;
+        throw error;
+      },
+    );
+    await Promise.resolve();
+    assert.equal(disposeAllSettled, false);
+
+    pendingDispose.resolve();
+    await adapterFailure;
+    await assert.rejects(disposingAll, (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.details?.method, "disposeAll");
+      const failures = error.details?.failures as Array<{ providerId: string; message: string }>;
+      assert.equal(failures.length, 1);
+      assert.equal(failures[0]?.providerId, "acme");
+      assert.match(failures[0]?.message ?? "", /adapter close failed/);
+      return true;
+    });
+  });
+
+  it("aggregates cleanup failures from factories that finish after disposal begins", async () => {
+    const { runtime, registry } = makeRuntime();
+    const pendingAdapter = deferred<ProviderAdapter>();
+    const cause = new Error("late adapter cleanup failed");
+    registry.register({
+      providerId: "acme",
+      create() {
+        return pendingAdapter.promise;
+      },
+    });
+
+    const creating = runtime.createAdapter("acme");
+    const createFailure = assert.rejects(creating, (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.cause, cause);
+      return true;
+    });
+    const disposing = runtime.disposeAll();
+    pendingAdapter.resolve({
+      descriptor: descriptor(),
+      async dispose() {
+        throw cause;
+      },
+    });
+
+    await createFailure;
+    await assert.rejects(disposing, (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.details?.method, "disposeAll");
+      const failures = error.details?.failures as Array<{ providerId: string; message: string }>;
+      assert.equal(failures.length, 1);
+      assert.equal(failures[0]?.providerId, "acme");
+      assert.match(failures[0]?.message ?? "", /late adapter cleanup failed/);
+      return true;
+    });
+    assert.equal(runtime.hasAdapter("acme"), false);
+  });
+
   it("shares concurrent disposeAll work and treats later calls as idempotent", async () => {
     const { runtime, registry } = makeRuntime();
     const pendingDispose = deferred<void>();

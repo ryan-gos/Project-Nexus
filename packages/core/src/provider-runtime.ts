@@ -681,6 +681,8 @@ export class ProviderRuntime {
   private readonly adapters = new Map<string, ProviderAdapter>();
   private readonly modelCatalog = new Map<string, ModelMetadata[]>();
   private readonly inFlightCreates = new Set<Promise<ProviderAdapter>>();
+  private readonly inFlightDisposals = new Set<Promise<ProviderError | undefined>>();
+  private readonly lateDisposalFailures: Array<{ providerId: string; error: ProviderError }> = [];
   private lifecycleState: "open" | "disposing" | "disposed" = "open";
   private disposeAllPromise: Promise<void> | undefined;
   private defaultProviderId: string | undefined;
@@ -1033,16 +1035,18 @@ export class ProviderRuntime {
   private async createAdapterInternal(providerId: string, config: Record<string, unknown>): Promise<ProviderAdapter> {
     const adapter = await this.registry.create(providerId, config);
     if (this.lifecycleState !== "open") {
-      await this.disposeInstance(providerId, adapter);
+      const failure = await this.trackDisposal(providerId, adapter);
+      if (failure !== undefined) throw failure;
       throw this.runtimeClosedError(providerId);
     }
     const previous = this.adapters.get(providerId);
     if (previous !== undefined) {
       try {
-        await this.disposeInstance(providerId, previous);
+        const failure = await this.trackDisposal(providerId, previous);
+        if (failure !== undefined) throw failure;
       } catch (error) {
         try {
-          await adapter.dispose?.();
+          await this.trackDisposal(providerId, adapter);
         } catch {
           // Best-effort cleanup of the replacement adapter; the original error wins.
         }
@@ -1052,7 +1056,8 @@ export class ProviderRuntime {
       this.modelCatalog.delete(providerId);
     }
     if (this.lifecycleState !== "open") {
-      await this.disposeInstance(providerId, adapter);
+      const failure = await this.trackDisposal(providerId, adapter);
+      if (failure !== undefined) throw failure;
       throw this.runtimeClosedError(providerId);
     }
     this.adapters.set(providerId, adapter);
@@ -1067,7 +1072,8 @@ export class ProviderRuntime {
     if (adapter === undefined) return false;
     this.adapters.delete(providerId);
     this.modelCatalog.delete(providerId);
-    await this.disposeInstance(providerId, adapter);
+    const failure = await this.trackDisposal(providerId, adapter);
+    if (failure !== undefined) throw failure;
     return true;
   }
 
@@ -1087,6 +1093,7 @@ export class ProviderRuntime {
   private async disposeAllInternal(): Promise<void> {
     try {
       await Promise.allSettled([...this.inFlightCreates]);
+      await Promise.all([...this.inFlightDisposals]);
       await this.disposeAdaptersAfterCreates();
     } finally {
       this.lifecycleState = "disposed";
@@ -1097,7 +1104,7 @@ export class ProviderRuntime {
     const entries = [...this.adapters.entries()];
     this.adapters.clear();
     this.modelCatalog.clear();
-    const failures: Array<{ providerId: string; error: ProviderError }> = [];
+    const failures = this.lateDisposalFailures.splice(0);
     for (const [providerId, adapter] of entries) {
       try {
         await this.disposeInstance(providerId, adapter);
@@ -1133,6 +1140,31 @@ export class ProviderRuntime {
         },
       );
     }
+  }
+
+  private trackDisposal(providerId: string, adapter: ProviderAdapter): Promise<ProviderError | undefined> {
+    let resolveTask!: (failure: ProviderError | undefined) => void;
+    const task = new Promise<ProviderError | undefined>((resolve) => {
+      resolveTask = resolve;
+    });
+    this.inFlightDisposals.add(task);
+    void task.then(() => this.inFlightDisposals.delete(task));
+    void this.disposeInstance(providerId, adapter).then(
+      () => resolveTask(undefined),
+      (error: unknown) => {
+        const failure =
+          error instanceof ProviderError
+            ? error
+            : new ProviderError('Provider "' + providerId + '" adapter dispose failed: ' + errorMessage(error), {
+                cause: error,
+                retryable: false,
+                details: { category: "provider-failed", providerId, method: "dispose" },
+              });
+        if (this.lifecycleState !== "open") this.lateDisposalFailures.push({ providerId, error: failure });
+        resolveTask(failure);
+      },
+    );
+    return task;
   }
 
   private runtimeClosedError(providerId: string): ProviderError {
