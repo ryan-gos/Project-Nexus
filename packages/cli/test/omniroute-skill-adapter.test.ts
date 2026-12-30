@@ -4,6 +4,7 @@ import { AgentError, ValidationError } from "@nexus/contracts";
 import { OmniRouteSkillAdapter, type OmniRouteSkillOptions } from "../dist/omniroute-skills.js";
 
 const SECRET = "sk-live-test-12345";
+const MAX_RESPONSE_BYTES = 1_048_576;
 
 interface Call {
   url: string;
@@ -25,6 +26,43 @@ function makeFetch(handler: (url: URL, init: RequestInit) => Response | Promise<
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+}
+
+function streamedResponse(
+  chunks: Uint8Array[],
+  options: { status?: number; error?: Error; stall?: boolean; onCancel?: () => void } = {},
+): Response {
+  let index = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      const chunk = chunks[index];
+      if (chunk !== undefined) {
+        index += 1;
+        controller.enqueue(chunk);
+      } else if (options.stall === true) {
+        return new Promise<void>(() => undefined);
+      } else if (options.error !== undefined) {
+        controller.error(options.error);
+      } else {
+        controller.close();
+      }
+    },
+    cancel() {
+      options.onCancel?.();
+    },
+  });
+  return new Response(body, { status: options.status ?? 200 });
+}
+
+function chunksOf(bytes: Uint8Array, sizes: number[]): Uint8Array[] {
+  const chunks: Uint8Array[] = [];
+  let offset = 0;
+  for (const size of sizes) {
+    chunks.push(bytes.slice(offset, offset + size));
+    offset += size;
+  }
+  if (offset < bytes.byteLength) chunks.push(bytes.slice(offset));
+  return chunks;
 }
 
 const CARD = {
@@ -226,6 +264,110 @@ describe("OmniRouteSkillAdapter execution", () => {
     await assert.rejects(rawTool.execute({ message: "hello" }, new AbortController().signal), (e) =>
       expectAgentError(e, "agent-failed", "protocol"),
     );
+  });
+});
+
+describe("OmniRouteSkillAdapter streamed response bodies", () => {
+  const adapterFor = (response: Response, options: OmniRouteSkillOptions = {}): OmniRouteSkillAdapter =>
+    new OmniRouteSkillAdapter({
+      baseUrl: "http://localhost:20128",
+      fetch: makeFetch(() => response).fetch,
+      ...options,
+    });
+
+  const paddedCard = (size: number): Uint8Array => {
+    const base = JSON.stringify({ ...CARD, padding: "" });
+    const paddingLength = size - new TextEncoder().encode(base).byteLength;
+    assert.ok(paddingLength >= 0);
+    return new TextEncoder().encode(JSON.stringify({ ...CARD, padding: "x".repeat(paddingLength) }));
+  };
+
+  it("reads and parses a normal streamed response", async () => {
+    const body = new TextEncoder().encode(JSON.stringify(CARD));
+    const catalog = await adapterFor(streamedResponse([body])).discover();
+    assert.equal(catalog.version, "3.8.55");
+  });
+
+  it("accepts a response exactly at the byte limit", async () => {
+    const body = paddedCard(MAX_RESPONSE_BYTES);
+    assert.equal(body.byteLength, MAX_RESPONSE_BYTES);
+    const catalog = await adapterFor(streamedResponse([body])).discover();
+    assert.equal(catalog.version, "3.8.55");
+  });
+
+  it("cancels the reader as soon as the response exceeds the byte limit", async () => {
+    let cancelled = false;
+    const body = paddedCard(MAX_RESPONSE_BYTES + 1);
+    assert.equal(body.byteLength, MAX_RESPONSE_BYTES + 1);
+    const response = streamedResponse([body], { stall: true, onCancel: () => (cancelled = true) });
+    await assert.rejects(adapterFor(response).discover(), (error) => expectAgentError(error, "agent-failed", "protocol"));
+    assert.equal(cancelled, true);
+  });
+
+  it("assembles multiple chunks before parsing", async () => {
+    const bytes = new TextEncoder().encode(JSON.stringify(CARD));
+    const catalog = await adapterFor(streamedResponse(chunksOf(bytes, [4, 3, 11, 7]))).discover();
+    assert.equal(catalog.version, "3.8.55");
+  });
+
+  it("decodes UTF-8 characters split across chunk boundaries", async () => {
+    const card = { ...CARD, skills: [{ id: "utf8", name: "Gateway", description: "Ready 🚀 now." }] };
+    const bytes = new TextEncoder().encode(JSON.stringify(card));
+    const rocketOffset = new TextEncoder().encode(JSON.stringify(card)).findIndex((byte, index, all) =>
+      byte === 0xf0 && all[index + 1] === 0x9f,
+    );
+    const catalog = await adapterFor(streamedResponse(chunksOf(bytes, [rocketOffset + 2]))).discover();
+    assert.match(catalog.tools[0]?.definition.description ?? "", /Ready 🚀 now\./);
+  });
+
+  it("maps external cancellation while reading and cancels the reader", async () => {
+    let cancelled = false;
+    const response = streamedResponse([], { stall: true, onCancel: () => (cancelled = true) });
+    const adapter = adapterFor(response, { timeoutMs: 5_000 });
+    const controller = new AbortController();
+    const pending = adapter.discover(controller.signal);
+    setTimeout(() => controller.abort(), 5);
+    await assert.rejects(pending, (error) => expectAgentError(error, "cancelled"));
+    assert.equal(cancelled, true);
+  });
+
+  it("maps body read failures to transport errors", async () => {
+    const response = streamedResponse([new TextEncoder().encode("{")], { error: new Error("stream broke") });
+    await assert.rejects(adapterFor(response).discover(), (error) => expectAgentError(error, "agent-failed", "transport"));
+  });
+
+  it("treats an empty body as a protocol error", async () => {
+    await assert.rejects(adapterFor(streamedResponse([])).discover(), (error) =>
+      expectAgentError(error, "agent-failed", "protocol"),
+    );
+  });
+
+  it("limits and redacts streamed HTTP error bodies", async () => {
+    const errorBody = new TextEncoder().encode(`gateway rejected ${SECRET}`);
+    const error = await adapterFor(streamedResponse([errorBody], { status: 502 }), { apiKey: SECRET })
+      .discover()
+      .then(() => undefined, (cause: unknown) => cause);
+    expectAgentError(error, "agent-failed", "remote");
+    assert.equal((error as AgentError).details?.status, 502);
+    assert.equal(JSON.stringify((error as AgentError).toJSON()).includes(SECRET), false);
+
+    let cancelled = false;
+    const oversized = streamedResponse([paddedCard(MAX_RESPONSE_BYTES + 1)], {
+      status: 502,
+      stall: true,
+      onCancel: () => (cancelled = true),
+    });
+    await assert.rejects(adapterFor(oversized).discover(), (cause) =>
+      expectAgentError(cause, "agent-failed", "protocol"),
+    );
+    assert.equal(cancelled, true);
+  });
+
+  it("cancels a stalled body read when the request times out", async () => {
+    let cancelled = false;
+    const response = streamedResponse([], { stall: true, onCancel: () => (cancelled = true) });
+    await assert.rejects(adapterFor(response, { timeoutMs: 20 }).discover(), (error) => expectAgentError(error, "timeout"));
+    assert.equal(cancelled, true);
   });
 });
 
