@@ -482,7 +482,7 @@ describe("Wave 02-B B1: ProviderRuntime adapter lifecycle", () => {
     const fixture = runtimeFixture();
     fixture.setFactory((providerId) =>
       providerAdapter(providerId, {
-        invoke(req) {
+        invoke() {
           markStarted();
           return new Promise<ProviderResponse>((resolve) => {
             finishInvoke = resolve;
