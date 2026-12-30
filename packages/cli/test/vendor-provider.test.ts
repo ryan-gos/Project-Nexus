@@ -1436,6 +1436,34 @@ describe("vendor provider stream integrity", () => {
     assert.equal(pulls, 2);
   });
 
+  it("bounds data received before an SSE error event is identified", async () => {
+    const chunks = [
+      encoder.encode(`data: ${"x".repeat(9_000)}\n`),
+      encoder.encode("event: error\n\n"),
+      encoder.encode("unread"),
+    ];
+    let nextChunk = 0;
+    let pulls = 0;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulls += 1;
+          const chunk = chunks[nextChunk++];
+          if (chunk === undefined) controller.close();
+          else controller.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    assertFailed(await run({ body, cancelled: () => cancelled }), /size limit/);
+    assert.equal(cancelled, true);
+    assert.equal(pulls, 1);
+  });
+
   it("recognizes an SSE error event split across chunks and clears reader resources", async () => {
     const source = probeChunks([
       "eve",

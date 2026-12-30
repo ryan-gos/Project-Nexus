@@ -678,6 +678,10 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
           { ...(detail.length > 0 ? { cause: new ProviderError(detail, { retryable: false }) } : {}) },
         );
       };
+      const throwOversizedSseEvent = (): never => {
+        cancelReader();
+        throw throwProviderError("Vendor provider stream event exceeded the size limit", {});
+      };
       function* processSseEvent(): Generator<ProviderStreamEvent, "continue" | "done"> {
         if (eventData.length === 0) {
           if (eventType === "error") {
@@ -776,7 +780,11 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
               buffer += `${decoder.decode()}\n`;
               flushed = true;
             } else {
-              const size = Math.min(eventType === "error" ? 1 : 1024, chunk.byteLength - offset);
+              const pendingData =
+                eventData.length > 0 ||
+                buffer.startsWith("data:") ||
+                (buffer.length > 0 && "data:".startsWith(buffer));
+              const size = Math.min(eventType === "error" || pendingData ? 1 : 1024, chunk.byteLength - offset);
               buffer += decoder.decode(chunk.subarray(offset, offset + size), { stream: true });
               offset += size;
             }
@@ -808,14 +816,15 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
               if (data !== "") {
                 const nextByteLength =
                   eventDataByteLength + (eventData.length > 0 ? 1 : 0) + utf8ByteLength(data);
-                if (eventType === "error" && nextByteLength > MAX_ERROR_BODY_BYTES) {
-                  throwSseErrorEvent([...eventData, data].join("\n"));
+                if (nextByteLength > MAX_ERROR_BODY_BYTES) {
+                  if (eventType === "error") throwSseErrorEvent([...eventData, data].join("\n"));
+                  throwOversizedSseEvent();
                 }
                 eventData.push(data);
                 eventDataByteLength = nextByteLength;
               }
             }
-            if (eventType === "error" && buffer.length > 0) {
+            if (buffer.length > 0 && (eventData.length > 0 || buffer.startsWith("data:") || "data:".startsWith(buffer))) {
               let pendingData: string;
               if (buffer.startsWith("data:")) {
                 pendingData = buffer.slice(5);
@@ -831,7 +840,10 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
                 (eventData.length > 0 && pendingData.length > 0 ? 1 : 0) +
                 utf8ByteLength(pendingData);
               if (pendingByteLength > MAX_ERROR_BODY_BYTES) {
-                throwSseErrorEvent([...eventData, pendingData].filter((entry) => entry.length > 0).join("\n"));
+                if (eventType === "error") {
+                  throwSseErrorEvent([...eventData, pendingData].filter((entry) => entry.length > 0).join("\n"));
+                }
+                throwOversizedSseEvent();
               }
             }
           }
