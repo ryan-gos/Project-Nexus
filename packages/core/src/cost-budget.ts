@@ -104,6 +104,7 @@ function hasInvalidTokens(usage: ProviderTokenUsage): boolean {
 /**
  * Coverage of one usage sample by validated pricing. `priced` means a rate
  * applied to at least one token; `complete` means all of it is accounted for.
+ * Both split counters must be present; a supplied total must match their sum.
  */
 function assessCoverage(
   usage: ProviderTokenUsage,
@@ -112,18 +113,19 @@ function assessCoverage(
   const { inputTokens, outputTokens, totalTokens } = usage;
   const tokens = normalizeTokens(usage);
   const hasSplit = inputTokens !== undefined && outputTokens !== undefined;
+  const hasTotal = totalTokens !== undefined;
   const splitSum = tokens.inputTokens + tokens.outputTokens;
   const valid = !hasInvalidTokens(usage);
+  const countsComplete = hasSplit && (!hasTotal || tokens.totalTokens === splitSum);
 
   if (pricing.totalPer1k !== undefined) {
-    const known = totalTokens !== undefined ? tokens.totalTokens >= splitSum : hasSplit;
-    return { priced: tokens.totalTokens > 0, complete: valid && known };
+    return { priced: tokens.totalTokens > 0, complete: valid && countsComplete };
   }
 
   const inputCovered = tokens.inputTokens === 0 || pricing.inputPer1k !== undefined;
   const outputCovered = tokens.outputTokens === 0 || pricing.outputPer1k !== undefined;
   // Every token must be attributable to the input or the output counter.
-  const attributed = totalTokens !== undefined ? tokens.totalTokens <= splitSum : hasSplit;
+  const attributed = countsComplete;
   const reported = inputTokens !== undefined || outputTokens !== undefined || totalTokens === 0;
   const priced =
     (tokens.inputTokens > 0 && pricing.inputPer1k !== undefined) ||

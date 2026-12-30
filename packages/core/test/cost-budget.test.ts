@@ -324,3 +324,82 @@ describe("checkBudget fail-closed", () => {
     assert.deepStrictEqual(result.reasons, ["estimatedCost:incomplete"]);
   });
 });
+
+describe("token count consistency", () => {
+  const timestamp = "2026-01-01T00:00:00Z";
+  const pricingModes: ReadonlyArray<{
+    name: string;
+    pricing: Readonly<Record<string, ModelPricing>>;
+  }> = [
+    {
+      name: "input/output pricing",
+      pricing: { "a/m": { inputPer1k: 2, outputPer1k: 3 } },
+    },
+    {
+      name: "total pricing",
+      pricing: { "a/m": { totalPer1k: 4 } },
+    },
+  ];
+  const record = (tokens: Partial<UsageRecord>): UsageRecord => ({
+    providerId: "a",
+    modelId: "m",
+    timestamp,
+    ...tokens,
+  });
+
+  for (const mode of pricingModes) {
+    it(`${mode.name} rejects totals greater or less than input plus output`, () => {
+      for (const totalTokens of [2_000, 1_000]) {
+        const records = [record({ inputTokens: 1_000, outputTokens: 500, totalTokens })];
+        const summary = summarizeUsage(records, mode.pricing)[0];
+        const budget = checkBudget(records, { maxEstimatedCost: 100 }, mode.pricing);
+
+        assert.notStrictEqual(summary?.costStatus, "complete", `totalTokens=${totalTokens}`);
+        assert.strictEqual(budget.exceeded, true, `totalTokens=${totalTokens}`);
+        assert.ok(budget.reasons.includes("estimatedCost:incomplete"), `totalTokens=${totalTokens}`);
+      }
+    });
+
+    it(`${mode.name} accepts totals equal to input plus output`, () => {
+      const records = [record({ inputTokens: 1_000, outputTokens: 500, totalTokens: 1_500 })];
+      assert.strictEqual(summarizeUsage(records, mode.pricing)[0]?.costStatus, "complete");
+      assert.strictEqual(checkBudget(records, { maxEstimatedCost: 100 }, mode.pricing).exceeded, false);
+    });
+
+    it(`${mode.name} accepts a missing total when both split counters are present`, () => {
+      const records = [record({ inputTokens: 1_000, outputTokens: 500 })];
+      const summary = summarizeUsage(records, mode.pricing)[0];
+      const budget = checkBudget(records, { maxEstimatedCost: 100 }, mode.pricing);
+
+      assert.strictEqual(summary?.totalTokens, 1_500);
+      assert.strictEqual(summary?.costStatus, "complete");
+      assert.strictEqual(budget.exceeded, false);
+    });
+
+    it(`${mode.name} does not infer a missing split counter as zero`, () => {
+      for (const tokens of [
+        { outputTokens: 500, totalTokens: 500 },
+        { inputTokens: 1_000, totalTokens: 1_000 },
+      ]) {
+        const records = [record(tokens)];
+        const summary = summarizeUsage(records, mode.pricing)[0];
+        const budget = checkBudget(records, { maxEstimatedCost: 100 }, mode.pricing);
+
+        assert.notStrictEqual(summary?.costStatus, "complete");
+        assert.strictEqual(budget.exceeded, true);
+        assert.ok(budget.reasons.includes("estimatedCost:incomplete"));
+      }
+    });
+
+    it(`${mode.name} does not let a consistent record mask an inconsistent one`, () => {
+      const records = [
+        record({ inputTokens: 1_000, outputTokens: 500, totalTokens: 1_500 }),
+        record({ inputTokens: 1_000, outputTokens: 500, totalTokens: 2_000 }),
+      ];
+      assert.strictEqual(summarizeUsage(records, mode.pricing)[0]?.costStatus, "partial");
+      const budget = checkBudget(records, { maxEstimatedCost: 100 }, mode.pricing);
+      assert.strictEqual(budget.exceeded, true);
+      assert.ok(budget.reasons.includes("estimatedCost:incomplete"));
+    });
+  }
+});
