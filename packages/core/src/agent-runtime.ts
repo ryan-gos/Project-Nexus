@@ -299,6 +299,20 @@ export class AgentRunController implements AgentRunHandle {
               );
               return;
             }
+            if (response.finishReason === "error") {
+              this.machine.transition("failed");
+              reject(
+                new AgentError(`Agent run "${this.runId}" reported an error result`, {
+                  details: {
+                    runId: this.runId,
+                    category: "agent-failed",
+                    finishReason: response.finishReason,
+                    ...(isRecord(response.metadata) && response.metadata.isError === true ? { isError: true } : {}),
+                  },
+                }),
+              );
+              return;
+            }
             this.machine.transition("succeeded");
             resolve(response);
           });
