@@ -279,9 +279,8 @@ function lookupPricing(
  * - `maxEstimatedCost` with supplied pricing that does not cover all usage:
  *   `"estimatedCost:incomplete"`
  *
- * Compatibility: when the `pricing` argument is omitted altogether,
- * `maxEstimatedCost` is not enforced against missing prices; the result has
- * `costStatus: "unavailable"`. Pass `{}` to fail closed with no known prices.
+ * When usage is present, `maxEstimatedCost` fails closed if pricing is omitted
+ * or does not cover all usage. Token-only limits remain independent of pricing.
  */
 export function checkBudget(
   records: readonly UsageRecord[],
@@ -322,7 +321,7 @@ export function checkBudget(
       if (estimatedCost !== undefined && estimatedCost > maxEstimatedCost) {
         reasons.push(`estimatedCost:${estimatedCost}>${maxEstimatedCost}`);
       }
-      if (invalidUsage || (pricing !== undefined && costStatus !== "complete")) {
+      if (invalidUsage || costStatus !== "complete") {
         reasons.push("estimatedCost:incomplete");
       }
     }

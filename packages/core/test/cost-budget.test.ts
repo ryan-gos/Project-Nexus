@@ -127,10 +127,12 @@ describe("checkBudget", () => {
     assert.match(result.reasons[0], /^estimatedCost:/);
   });
 
-  it("estimatedCost undefined when no pricing", () => {
+  it("omitted pricing fails a cost limit closed", () => {
     const result = checkBudget(records, { maxEstimatedCost: 0.1 });
-    assert.strictEqual(result.exceeded, false);
+    assert.strictEqual(result.exceeded, true);
     assert.strictEqual(result.estimatedCost, undefined);
+    assert.strictEqual(result.costStatus, "unavailable");
+    assert.deepStrictEqual(result.reasons, ["estimatedCost:incomplete"]);
   });
 
   it("empty input", () => {
@@ -226,9 +228,19 @@ describe("checkBudget fail-closed", () => {
     }
   });
 
-  it("omitted pricing argument is reported as unavailable", () => {
+  it("omitted pricing fails a cost limit closed", () => {
     const result = checkBudget([usage()], { maxEstimatedCost: 10 });
+    assert.strictEqual(result.exceeded, true);
     assert.strictEqual(result.costStatus, "unavailable");
+    assert.strictEqual(result.estimatedCost, undefined);
+    assert.deepStrictEqual(result.reasons, ["estimatedCost:incomplete"]);
+  });
+
+  it("token-only budgets do not require pricing", () => {
+    const result = checkBudget([usage()], { maxTotalTokens: 2000 });
+    assert.strictEqual(result.exceeded, false);
+    assert.strictEqual(result.totalTokens, 2000);
+    assert.deepStrictEqual(result.reasons, []);
   });
 
   it("zero-token counters need no rate", () => {
@@ -306,6 +318,9 @@ describe("checkBudget fail-closed", () => {
   it("UsageTracker.check fails closed too", () => {
     const tracker = new UsageTracker();
     tracker.record(usage());
-    assert.strictEqual(tracker.check({ maxEstimatedCost: 10 }, {}).exceeded, true);
+    const result = tracker.check({ maxEstimatedCost: 10 });
+    assert.strictEqual(result.exceeded, true);
+    assert.strictEqual(result.costStatus, "unavailable");
+    assert.deepStrictEqual(result.reasons, ["estimatedCost:incomplete"]);
   });
 });
