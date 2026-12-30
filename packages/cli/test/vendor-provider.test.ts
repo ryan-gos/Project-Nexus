@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import { describe, it } from "node:test";
 import {
   ProviderError,
+  ValidationError,
   type Logger,
   type ProviderContext,
   type ProviderRequest,
@@ -119,6 +121,146 @@ describe("vendor provider adapter", () => {
     assert.ok(tools !== undefined && tools.optional === true);
     const streaming = caps.find((c) => c.id === "streaming");
     assert.ok(streaming !== undefined && streaming.optional === true);
+  });
+
+  describe("vendor provider base URL security", () => {
+    function adapterFor(
+      recorded: RecordedCall[],
+      options: { baseUrl?: string; allowInsecureHttp?: boolean } = {},
+    ) {
+      const fetch = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+        recorded.push({ url: String(url), init });
+        return {
+          ok: true,
+          status: 200,
+          statusText: "OK",
+          headers: {},
+          async json(): Promise<unknown> {
+            return { data: [], choices: [{ message: { content: "ok" }, finish_reason: "stop" }] };
+          },
+          get body() {
+            return sseBody([JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })]);
+          },
+        } as unknown as Response;
+      };
+      return createVendorProviderFactory({ ...options, apiKey: "secret-test-key", fetch }).create({}, makeContext());
+    }
+
+    async function runMethod(
+      adapter: Awaited<ReturnType<typeof adapterFor>>,
+      method: "listModels" | "invoke" | "stream",
+    ): Promise<void> {
+      if (method === "listModels") {
+        await adapter.listModels!();
+      } else if (method === "invoke") {
+        await adapter.invoke!(REQUEST);
+      } else {
+        for await (const event of adapter.stream!(REQUEST)) assert.ok(event);
+      }
+    }
+
+    const methods = ["listModels", "invoke", "stream"] as const;
+
+    it("keeps the default and custom HTTPS base URLs and appends endpoint paths", async () => {
+      const defaultCalls: RecordedCall[] = [];
+      await runMethod(await adapterFor(defaultCalls), "listModels");
+      assert.equal(defaultCalls[0]?.url, "https://api.openai.com/v1/models");
+
+      const customCalls: RecordedCall[] = [];
+      await runMethod(await adapterFor(customCalls, { baseUrl: "https://gateway.example/custom/v1///" }), "listModels");
+      assert.equal(customCalls[0]?.url, "https://gateway.example/custom/v1/models");
+    });
+
+    it("rejects insecure, public, invalid, and credential-bearing URLs before any request", async () => {
+      const rejected = [
+        { baseUrl: "http://localhost/v1" },
+        { baseUrl: "http://example.com/v1", allowInsecureHttp: true },
+        { baseUrl: "http://8.8.8.8/v1", allowInsecureHttp: true },
+        { baseUrl: "http://172.15.0.1/v1", allowInsecureHttp: true },
+        { baseUrl: "http://172.32.0.1/v1", allowInsecureHttp: true },
+        { baseUrl: "http://192.167.1.1/v1", allowInsecureHttp: true },
+        { baseUrl: "http://169.254.1.1/v1", allowInsecureHttp: true },
+        { baseUrl: "http://[2001:db8::1]/v1", allowInsecureHttp: true },
+        { baseUrl: "http://user:password@localhost/v1", allowInsecureHttp: true },
+        { baseUrl: "https://user:password@gateway.example/v1" },
+        { baseUrl: "ftp://localhost/v1", allowInsecureHttp: true },
+        { baseUrl: "not a URL" },
+      ];
+
+      for (const options of rejected) {
+        for (const method of methods) {
+          const recorded: RecordedCall[] = [];
+          const adapter = await adapterFor(recorded, options);
+          await assert.rejects(runMethod(adapter, method), ValidationError, `${method}: ${options.baseUrl}`);
+          assert.equal(recorded.length, 0, `${method}: ${options.baseUrl}`);
+        }
+      }
+    });
+
+    it("allows only explicit opt-in for localhost, loopback, RFC1918 IPv4 and ULA IPv6 HTTP", async () => {
+      const allowed = [
+        "http://localhost/v1",
+        "http://service.localhost/v1",
+        "http://127.0.0.1/v1",
+        "http://10.20.30.40/v1",
+        "http://172.16.0.1/v1",
+        "http://172.31.255.254/v1",
+        "http://192.168.1.10/v1",
+        "http://[::1]/v1",
+        "http://[fc00::1]/v1",
+        "http://[fdff::1]/v1",
+      ];
+
+      for (const baseUrl of allowed) {
+        const recorded: RecordedCall[] = [];
+        const adapter = await adapterFor(recorded, { baseUrl, allowInsecureHttp: true });
+        await adapter.listModels!();
+        assert.equal(recorded.length, 1, baseUrl);
+        assert.equal(new URL(recorded[0]!.url).protocol, "http:", baseUrl);
+      }
+    });
+
+    it("disables redirects on all authenticated request paths", async () => {
+      for (const method of methods) {
+        const recorded: RecordedCall[] = [];
+        const adapter = await adapterFor(recorded, { baseUrl: "https://gateway.example/v1" });
+        await runMethod(adapter, method);
+        assert.equal(recorded.length, 1, method);
+        assert.equal(recorded[0]?.init?.redirect, "error", method);
+        const headers = recorded[0]?.init?.headers as Record<string, string>;
+        assert.equal(headers.Authorization, "Bearer secret-test-key", method);
+      }
+    });
+
+    it("does not follow redirect responses or make a second request", async () => {
+      const requests: string[] = [];
+      const server = createServer((request, response) => {
+        requests.push(request.url ?? "");
+        response.writeHead(302, { location: "/redirect-target" });
+        response.end();
+      });
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+      });
+
+      try {
+        const address = server.address();
+        assert.ok(address !== null && typeof address !== "string");
+        const adapter = await createVendorProviderFactory({
+          baseUrl: `http://127.0.0.1:${address.port}/v1`,
+          allowInsecureHttp: true,
+          apiKey: "secret-test-key",
+        }).create({}, makeContext());
+
+        await assert.rejects(adapter.listModels!(), ProviderError);
+        assert.deepEqual(requests, ["/v1/models"]);
+      } finally {
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        });
+      }
+    });
   });
 
   it("injects auth header as bearer Authorization", async () => {
