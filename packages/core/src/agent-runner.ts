@@ -266,6 +266,16 @@ export class AgentRunner {
 
     try {
       const response = await handle.result();
+      if (response.finishReason === "error") {
+        throw new AgentError(`Agent run "${runId}" returned an error response`, {
+          details: {
+            runId,
+            category: "agent-failed",
+            finishReason: response.finishReason,
+            ...(isRecord(response.metadata) && response.metadata.isError === true ? { isError: true } : {}),
+          },
+        });
+      }
       if (hasSession) {
         await this.recordMessage(sessions, sessionId, {
           runId,

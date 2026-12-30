@@ -682,6 +682,9 @@ export class ProviderRuntime {
   private readonly modelCatalog = new Map<string, ModelMetadata[]>();
   private readonly inFlightCreates = new Set<Promise<ProviderAdapter>>();
   private readonly inFlightDisposals = new Set<Promise<ProviderError | undefined>>();
+  private readonly adapterCreationQueues = new Map<string, Promise<void>>();
+  private readonly activeRequests = new Map<ProviderAdapter, number>();
+  private readonly adapterIdleWaiters = new Map<ProviderAdapter, Set<() => void>>();
   private readonly lateDisposalFailures: Array<{ providerId: string; error: ProviderError }> = [];
   private lifecycleState: "open" | "disposing" | "disposed" = "open";
   private disposeAllPromise: Promise<void> | undefined;
@@ -733,6 +736,7 @@ export class ProviderRuntime {
   async refreshModels(providerId?: string): Promise<ModelMetadata[]> {
     const targets = providerId === undefined ? [...this.adapters.keys()] : [providerId];
     const refreshed: ModelMetadata[] = [];
+    const targetAdapters: Array<{ providerId: string; adapter: ProviderAdapter }> = [];
     for (const id of targets) {
       const adapter = this.adapters.get(id);
       if (adapter === undefined) {
@@ -744,37 +748,45 @@ export class ProviderRuntime {
         }
         continue;
       }
-      if (typeof adapter.listModels !== "function") {
-        if (this.lifecycleState === "open") this.modelCatalog.set(id, []);
-        continue;
-      }
-      let listed: readonly ModelMetadata[];
-      try {
-        listed = await adapter.listModels();
-      } catch (error) {
-        const failure = new ProviderError('Provider "' + id + '" listModels failed: ' + errorMessage(error), {
-          cause: error,
-          retryable: false,
-          details: { category: "provider-failed", providerId: id, method: "listModels" },
-        });
-        this.captureFailure(id, undefined, "listModels", failure);
-        throw failure;
-      }
-      const valid: ModelMetadata[] = [];
-      const seen = new Set<string>();
-      if (Array.isArray(listed)) {
-        for (const entry of listed as readonly unknown[]) {
-          if (!isRecord(entry)) continue;
-          if (entry.providerId !== id) continue;
-          if (!isNonEmptyString(entry.modelId)) continue;
-          const key = id + "\u0000" + entry.modelId;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          valid.push(copyModel(entry as unknown as ModelMetadata));
+      targetAdapters.push({ providerId: id, adapter });
+    }
+    const releaseRequests = targetAdapters.map(({ adapter }) => this.acquireRequest(adapter));
+    try {
+      for (const { providerId: id, adapter } of targetAdapters) {
+        if (typeof adapter.listModels !== "function") {
+          if (this.lifecycleState === "open") this.modelCatalog.set(id, []);
+          continue;
         }
+        let listed: readonly ModelMetadata[];
+        try {
+          listed = await adapter.listModels();
+        } catch (error) {
+          const failure = new ProviderError('Provider "' + id + '" listModels failed: ' + errorMessage(error), {
+            cause: error,
+            retryable: false,
+            details: { category: "provider-failed", providerId: id, method: "listModels" },
+          });
+          this.captureFailure(id, undefined, "listModels", failure);
+          throw failure;
+        }
+        const valid: ModelMetadata[] = [];
+        const seen = new Set<string>();
+        if (Array.isArray(listed)) {
+          for (const entry of listed as readonly unknown[]) {
+            if (!isRecord(entry)) continue;
+            if (entry.providerId !== id) continue;
+            if (!isNonEmptyString(entry.modelId)) continue;
+            const key = id + "\u0000" + entry.modelId;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            valid.push(copyModel(entry as unknown as ModelMetadata));
+          }
+        }
+        if (this.lifecycleState === "open") this.modelCatalog.set(id, valid);
+        refreshed.push(...valid.map(copyModel));
       }
-      if (this.lifecycleState === "open") this.modelCatalog.set(id, valid);
-      refreshed.push(...valid.map(copyModel));
+    } finally {
+      for (const releaseRequest of releaseRequests) releaseRequest();
     }
     return refreshed;
   }
@@ -1028,7 +1040,14 @@ export class ProviderRuntime {
       () => this.inFlightCreates.delete(task),
       () => this.inFlightCreates.delete(task),
     );
-    void this.createAdapterInternal(providerId, config).then(resolveTask, rejectTask);
+    const previous = this.adapterCreationQueues.get(providerId) ?? Promise.resolve();
+    const creation = previous.then(() => this.createAdapterInternal(providerId, config));
+    const queueTail = creation.then(() => undefined, () => undefined);
+    this.adapterCreationQueues.set(providerId, queueTail);
+    void queueTail.then(() => {
+      if (this.adapterCreationQueues.get(providerId) === queueTail) this.adapterCreationQueues.delete(providerId);
+    });
+    void creation.then(resolveTask, rejectTask);
     return task;
   }
 
@@ -1107,6 +1126,7 @@ export class ProviderRuntime {
     const failures = this.lateDisposalFailures.splice(0);
     for (const [providerId, adapter] of entries) {
       try {
+        await this.waitForAdapterIdle(adapter);
         await this.disposeInstance(providerId, adapter);
       } catch (error) {
         const failure =
@@ -1143,15 +1163,12 @@ export class ProviderRuntime {
   }
 
   private trackDisposal(providerId: string, adapter: ProviderAdapter): Promise<ProviderError | undefined> {
-    let resolveTask!: (failure: ProviderError | undefined) => void;
-    const task = new Promise<ProviderError | undefined>((resolve) => {
-      resolveTask = resolve;
-    });
-    this.inFlightDisposals.add(task);
-    void task.then(() => this.inFlightDisposals.delete(task));
-    void this.disposeInstance(providerId, adapter).then(
-      () => resolveTask(undefined),
-      (error: unknown) => {
+    const task = (async (): Promise<ProviderError | undefined> => {
+      try {
+        await this.waitForAdapterIdle(adapter);
+        await this.disposeInstance(providerId, adapter);
+        return undefined;
+      } catch (error) {
         const failure =
           error instanceof ProviderError
             ? error
@@ -1161,16 +1178,48 @@ export class ProviderRuntime {
                 details: { category: "provider-failed", providerId, method: "dispose" },
               });
         if (this.lifecycleState !== "open") this.lateDisposalFailures.push({ providerId, error: failure });
-        resolveTask(failure);
-      },
-    );
+        return failure;
+      }
+    })();
+    this.inFlightDisposals.add(task);
+    void task.then(() => this.inFlightDisposals.delete(task));
     return task;
   }
 
-  private runtimeClosedError(providerId: string): ProviderError {
+  private acquireRequest(adapter: ProviderAdapter): () => void {
+    this.activeRequests.set(adapter, (this.activeRequests.get(adapter) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const active = this.activeRequests.get(adapter) ?? 0;
+      if (active <= 1) {
+        this.activeRequests.delete(adapter);
+        const waiters = this.adapterIdleWaiters.get(adapter);
+        this.adapterIdleWaiters.delete(adapter);
+        for (const resolve of waiters ?? []) resolve();
+      } else {
+        this.activeRequests.set(adapter, active - 1);
+      }
+    };
+  }
+
+  private waitForAdapterIdle(adapter: ProviderAdapter): Promise<void> {
+    if ((this.activeRequests.get(adapter) ?? 0) === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      let waiters = this.adapterIdleWaiters.get(adapter);
+      if (waiters === undefined) {
+        waiters = new Set();
+        this.adapterIdleWaiters.set(adapter, waiters);
+      }
+      waiters.add(resolve);
+    });
+  }
+
+  private runtimeClosedError(providerId: string, method = "createAdapter"): ProviderError {
     return new ProviderError("Provider runtime is disposing or disposed", {
       retryable: false,
-      details: { category: "invalid-request", method: "createAdapter", providerId },
+      details: { category: "invalid-request", method, providerId },
     });
   }
 
@@ -1199,36 +1248,40 @@ export class ProviderRuntime {
     const adapter = this.requireAdapter(providerId, "invoke");
     this.requireCapability(adapter, providerId, "invoke");
     this.assertModelListed(providerId, modelId);
-
-    const requestId = createId("req");
-    const startedAt = new Date().toISOString();
-    const correlation = this.correlationFrom(options);
-    const base = { providerId, modelId, requestId, method: "invoke" as const, startedAt, ...correlation };
-    const startedPerf = performance.now();
-    await this.emitRequestEvent(
-      ProviderEventTypes.RequestStarted,
-      { ...base } satisfies ProviderRequestStartedEventPayload,
-      correlation.correlationId,
-    );
+    const releaseRequest = this.acquireRequest(adapter);
     try {
-      const response = await invokeProvider(adapter, request, options);
-      this.observeDuration("nexus.provider.invoke.duration", startedPerf, providerId, modelId, "success");
-      this.logger.info("provider invoke completed", { providerId, modelId });
+      const requestId = createId("req");
+      const startedAt = new Date().toISOString();
+      const correlation = this.correlationFrom(options);
+      const base = { providerId, modelId, requestId, method: "invoke" as const, startedAt, ...correlation };
+      const startedPerf = performance.now();
       await this.emitRequestEvent(
-        ProviderEventTypes.RequestCompleted,
-        { ...base, durationMs: performance.now() - startedPerf, outcome: "success" } satisfies ProviderRequestCompletedEventPayload,
+        ProviderEventTypes.RequestStarted,
+        { ...base } satisfies ProviderRequestStartedEventPayload,
         correlation.correlationId,
       );
-      return response;
-    } catch (error) {
-      const failure =
-        error instanceof ProviderError
-          ? error
-          : toProviderFailure(error, { method: "invoke", providerId, modelId });
-      this.observeDuration("nexus.provider.invoke.duration", startedPerf, providerId, modelId, "error");
-      this.captureFailure(providerId, modelId, "invoke", failure);
-      await this.emitRequestFailure(base, correlation.correlationId, failure, performance.now() - startedPerf);
-      throw failure;
+      try {
+        const response = await invokeProvider(adapter, request, options);
+        this.observeDuration("nexus.provider.invoke.duration", startedPerf, providerId, modelId, "success");
+        this.logger.info("provider invoke completed", { providerId, modelId });
+        await this.emitRequestEvent(
+          ProviderEventTypes.RequestCompleted,
+          { ...base, durationMs: performance.now() - startedPerf, outcome: "success" } satisfies ProviderRequestCompletedEventPayload,
+          correlation.correlationId,
+        );
+        return response;
+      } catch (error) {
+        const failure =
+          error instanceof ProviderError
+            ? error
+            : toProviderFailure(error, { method: "invoke", providerId, modelId });
+        this.observeDuration("nexus.provider.invoke.duration", startedPerf, providerId, modelId, "error");
+        this.captureFailure(providerId, modelId, "invoke", failure);
+        await this.emitRequestFailure(base, correlation.correlationId, failure, performance.now() - startedPerf);
+        throw failure;
+      }
+    } finally {
+      releaseRequest();
     }
   }
 
@@ -1243,37 +1296,41 @@ export class ProviderRuntime {
     const adapter = this.requireAdapter(providerId, "stream");
     this.requireCapability(adapter, providerId, "stream");
     this.assertModelListed(providerId, modelId);
-
-    const requestId = createId("req");
-    const startedAt = new Date().toISOString();
-    const correlation = this.correlationFrom(options);
-    const base = { providerId, modelId, requestId, method: "stream" as const, startedAt, ...correlation };
-    const startedPerf = performance.now();
-    await this.emitRequestEvent(
-      ProviderEventTypes.RequestStarted,
-      { ...base } satisfies ProviderRequestStartedEventPayload,
-      correlation.correlationId,
-    );
+    const releaseRequest = this.acquireRequest(adapter);
     try {
-      for await (const event of collectProviderStream(adapter, request, options)) {
-        yield event;
-      }
-      this.observeDuration("nexus.provider.stream.duration", startedPerf, providerId, modelId, "success");
-      this.logger.info("provider stream completed", { providerId, modelId });
+      const requestId = createId("req");
+      const startedAt = new Date().toISOString();
+      const correlation = this.correlationFrom(options);
+      const base = { providerId, modelId, requestId, method: "stream" as const, startedAt, ...correlation };
+      const startedPerf = performance.now();
       await this.emitRequestEvent(
-        ProviderEventTypes.RequestCompleted,
-        { ...base, durationMs: performance.now() - startedPerf, outcome: "success" } satisfies ProviderRequestCompletedEventPayload,
+        ProviderEventTypes.RequestStarted,
+        { ...base } satisfies ProviderRequestStartedEventPayload,
         correlation.correlationId,
       );
-    } catch (error) {
-      const failure =
-        error instanceof ProviderError
-          ? error
-          : toProviderFailure(error, { method: "stream", providerId, modelId });
-      this.observeDuration("nexus.provider.stream.duration", startedPerf, providerId, modelId, "error");
-      this.captureFailure(providerId, modelId, "stream", failure);
-      await this.emitRequestFailure(base, correlation.correlationId, failure, performance.now() - startedPerf);
-      throw failure;
+      try {
+        for await (const event of collectProviderStream(adapter, request, options)) {
+          yield event;
+        }
+        this.observeDuration("nexus.provider.stream.duration", startedPerf, providerId, modelId, "success");
+        this.logger.info("provider stream completed", { providerId, modelId });
+        await this.emitRequestEvent(
+          ProviderEventTypes.RequestCompleted,
+          { ...base, durationMs: performance.now() - startedPerf, outcome: "success" } satisfies ProviderRequestCompletedEventPayload,
+          correlation.correlationId,
+        );
+      } catch (error) {
+        const failure =
+          error instanceof ProviderError
+            ? error
+            : toProviderFailure(error, { method: "stream", providerId, modelId });
+        this.observeDuration("nexus.provider.stream.duration", startedPerf, providerId, modelId, "error");
+        this.captureFailure(providerId, modelId, "stream", failure);
+        await this.emitRequestFailure(base, correlation.correlationId, failure, performance.now() - startedPerf);
+        throw failure;
+      }
+    } finally {
+      releaseRequest();
     }
   }
 
@@ -1322,6 +1379,7 @@ export class ProviderRuntime {
   }
 
   private requireAdapter(providerId: string, method: "invoke" | "stream"): ProviderAdapter {
+    if (this.lifecycleState !== "open") throw this.runtimeClosedError(providerId, method);
     const adapter = this.adapters.get(providerId);
     if (adapter === undefined) {
       throw new ProviderError(

@@ -256,11 +256,15 @@ describe("Wave 05 OmniRoute failure and timeout handling", () => {
       variables: { skill: "health-report" },
       tools: [spec],
     });
-    const response = await handle.result();
-    assert.equal(response.finishReason, "error");
-    assert.equal(response.metadata?.isError, true);
-    assert.equal(response.output.includes(API_KEY), false);
-    assert.match(response.output, /\[redacted\]/);
+    await assert.rejects(handle.result(), (error: unknown) => {
+      assert.ok(error instanceof AgentError);
+      assert.equal(error.details?.category, "agent-failed");
+      assert.equal(error.details?.finishReason, "error");
+      assert.equal(error.details?.isError, true);
+      assert.equal(error.message.includes(API_KEY), false);
+      return true;
+    });
+    assert.equal(handle.state(), "failed");
     await assert.rejects(
       binding.invoke({ id: "call", name: "omniroute_health-report", arguments: { message: "hi" } }),
       (error) => expectAgentCategory(error, "agent-failed"),

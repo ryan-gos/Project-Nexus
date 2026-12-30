@@ -113,6 +113,22 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
+function validateTimeoutMs(timeoutMs: unknown): void {
+  if (
+    timeoutMs !== undefined &&
+    (typeof timeoutMs !== "number" ||
+      !Number.isFinite(timeoutMs) ||
+      timeoutMs < 0 ||
+      timeoutMs > MAX_TIMER_DELAY_MS)
+  ) {
+    throw new ValidationError(`timeoutMs must be a finite number between 0 and ${MAX_TIMER_DELAY_MS}`, {
+      details: { option: "timeoutMs", value: timeoutMs },
+    });
+  }
+}
+
 function cancelledError(runId: string, category: "cancelled" | "timeout", reason?: string): AgentError {
   const baseMessage = category === "timeout" ? `Agent run "${runId}" timed out` : `Agent run "${runId}" was cancelled`;
   const details: Record<string, unknown> = { runId, category };
@@ -128,7 +144,8 @@ function cancelledError(runId: string, category: "cancelled" | "timeout", reason
  * - `cancel()` before start transitions `created -> cancelled` and `result()` rejects `cancelled`.
  * - `cancel()` during a run aborts the signal and rejects `result()` with `AgentError` (`cancelled`).
  * - `timeoutMs` is enforced by this runtime (not the adapter) and maps to `cancelled` + category `timeout`.
- * - Adapter failures and invalid adapter responses transition to `failed` (category `agent-failed`, cause kept).
+ * - Adapter failures, invalid responses and `finishReason: "error"` transition to `failed`
+ *   (category `agent-failed`, cause kept when available).
  * - `cancel()` after a terminal state is a harmless no-op; repeated `result()` calls return the same promise.
  */
 export class AgentRunController implements AgentRunHandle {
@@ -146,6 +163,7 @@ export class AgentRunController implements AgentRunHandle {
   private timedOut = false;
 
   constructor(adapter: AgentAdapter, request: AgentRequest, options: AgentRunCreateOptions = {}) {
+    validateTimeoutMs(options.timeoutMs);
     this.adapter = adapter;
     this.request = request;
     this.runId = options.runId ?? createId("run");
@@ -295,6 +313,20 @@ export class AgentRunController implements AgentRunHandle {
               reject(
                 new AgentError(`Agent run "${this.runId}" returned an invalid AgentResponse`, {
                   details: { runId: this.runId, category: "agent-failed" },
+                }),
+              );
+              return;
+            }
+            if (response.finishReason === "error") {
+              this.machine.transition("failed");
+              reject(
+                new AgentError(`Agent run "${this.runId}" returned an error response`, {
+                  details: {
+                    runId: this.runId,
+                    category: "agent-failed",
+                    finishReason: response.finishReason,
+                    ...(response.metadata?.isError === true ? { isError: true } : {}),
+                  },
                 }),
               );
               return;
@@ -779,6 +811,7 @@ export class AgentRuntime {
   }
 
   async run(agentId: string, task: AgentTaskInput, options: AgentRuntimeRunOptions = {}): Promise<AgentRunHandle> {
+    validateTimeoutMs(options.timeoutMs);
     const tools = validateTaskTask(task);
     const runId = createId("run");
     const sessionId = options.sessionId ?? options.context?.sessionId;
