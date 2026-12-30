@@ -154,6 +154,20 @@ function makeRuntime(options: Partial<ProviderRuntimeOptions> = {}): {
   return { runtime, registry };
 }
 
+function deferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T | PromiseLike<T>) => void;
+  reject: (reason?: unknown) => void;
+} {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((resolvePromise, rejectPromise) => {
+    resolve = resolvePromise;
+    reject = rejectPromise;
+  });
+  return { promise, resolve, reject };
+}
+
 function isProviderError(category: string): (error: unknown) => boolean {
   return (error: unknown) => {
     assert.ok(error instanceof ProviderError, "expected ProviderError");
@@ -305,6 +319,97 @@ describe("ProviderRuntime model catalog", () => {
 });
 
 describe("ProviderRuntime adapter lifecycle", () => {
+  it("disposes an adapter created after disposeAll starts and does not track it", async () => {
+    const { runtime, registry } = makeRuntime();
+    const pendingAdapter = deferred<ProviderAdapter>();
+    let disposed = 0;
+    registry.register({
+      providerId: "acme",
+      create() {
+        return pendingAdapter.promise;
+      },
+    });
+
+    const creating = runtime.createAdapter("acme");
+    const createFailure = assert.rejects(creating, isProviderError("invalid-request"));
+    const disposing = runtime.disposeAll();
+    await assert.rejects(() => runtime.createAdapter("acme"), isProviderError("invalid-request"));
+
+    pendingAdapter.resolve({
+      descriptor: descriptor(),
+      dispose() {
+        disposed += 1;
+      },
+    });
+    await Promise.all([createFailure, disposing]);
+    assert.equal(disposed, 1);
+    assert.equal(runtime.hasAdapter("acme"), false);
+  });
+
+  it("waits for and ignores a factory failure while disposing", async () => {
+    const { runtime, registry } = makeRuntime();
+    const pendingAdapter = deferred<ProviderAdapter>();
+    const cause = new Error("factory failed");
+    registry.register({
+      providerId: "acme",
+      create() {
+        return pendingAdapter.promise;
+      },
+    });
+
+    const creating = runtime.createAdapter("acme");
+    const createFailure = assert.rejects(creating, (error: unknown) => error === cause);
+    const disposing = runtime.disposeAll();
+    pendingAdapter.reject(cause);
+
+    await Promise.all([createFailure, disposing]);
+    assert.equal(runtime.hasAdapter("acme"), false);
+  });
+
+  it("shares concurrent disposeAll work and treats later calls as idempotent", async () => {
+    const { runtime, registry } = makeRuntime();
+    const pendingDispose = deferred<void>();
+    let disposeCalls = 0;
+    registry.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          dispose() {
+            disposeCalls += 1;
+            return pendingDispose.promise;
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("acme");
+
+    const firstDispose = runtime.disposeAll();
+    const concurrentDispose = runtime.disposeAll();
+    assert.strictEqual(concurrentDispose, firstDispose);
+    pendingDispose.resolve();
+    await Promise.all([firstDispose, concurrentDispose]);
+    await runtime.disposeAll();
+
+    assert.equal(disposeCalls, 1);
+    assert.equal(runtime.hasAdapter("acme"), false);
+  });
+
+  it("rejects adapter creation after the runtime is disposed", async () => {
+    const { runtime, registry } = makeRuntime();
+    registry.register({
+      providerId: "acme",
+      create() {
+        return { descriptor: descriptor() };
+      },
+    });
+    await runtime.disposeAll();
+
+    await assert.rejects(() => runtime.createAdapter("acme"), isProviderError("invalid-request"));
+    assert.equal(registry.createCalls.length, 0);
+    assert.equal(runtime.hasAdapter("acme"), false);
+  });
+
   it("creates adapters with config and context, replaces and disposes old adapters", async () => {
     const { runtime, registry } = makeRuntime();
     let created = 0;
