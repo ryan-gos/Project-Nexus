@@ -163,6 +163,26 @@ async function caughtError(promise: Promise<unknown>): Promise<unknown> {
   }
 }
 
+describe("Wave 02-E AgentRunner: error response handling", () => {
+  it("treats an error-finished AgentResponse as a failed run", async () => {
+    const env = await makeEnv(async () => ({
+      output: "remote execution failed",
+      finishReason: "error",
+      metadata: { isError: true },
+    }));
+    await assert.rejects(
+      env.runner.run(AGENT_ID, { task: "trigger remote failure" }),
+      (error: unknown) => {
+        assert.ok(error instanceof AgentError);
+        assert.equal(error.details?.category, "agent-failed");
+        assert.equal(error.details?.finishReason, "error");
+        assert.equal(error.details?.isError, true);
+        return true;
+      },
+    );
+  });
+});
+
 describe("Wave 02-E AgentRunner: happy path orchestration", () => {
   it("records user before run and assistant after, saves start/end checkpoints and emits exact events", async () => {
     const env = await makeEnv(echoRun);
