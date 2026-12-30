@@ -244,14 +244,17 @@ function mapFinishReason(reason: unknown): ProviderFinishReason {
   return mapped[reason] ?? "stop";
 }
 
-function mapToolCall(value: unknown): ToolCall | undefined {
-  if (!isRecord(value)) return undefined;
+function mapToolCall(value: unknown): ToolCall {
+  if (!isRecord(value)) {
+    throw throwProviderError("Vendor provider returned an invalid tool call", {});
+  }
   const id = value["id"];
   const functionValue = value["function"];
   const name = isRecord(functionValue) ? functionValue["name"] : undefined;
   const argumentsValue = isRecord(functionValue) ? functionValue["arguments"] : undefined;
-  if (!isNonEmptyString(id)) return undefined;
-  if (!isNonEmptyString(name)) return undefined;
+  if (!isNonEmptyString(id) || !isNonEmptyString(name)) {
+    throw throwProviderError("Vendor provider returned a tool call missing an id or name", {});
+  }
   return { id, name, arguments: parseToolArguments(name, argumentsValue) };
 }
 
@@ -506,8 +509,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
           const toolCallsValue = message["tool_calls"];
           if (Array.isArray(toolCallsValue)) {
             for (const toolCall of toolCallsValue) {
-              const mapped = mapToolCall(toolCall);
-              if (mapped !== undefined) toolCalls.push(mapped);
+              toolCalls.push(mapToolCall(toolCall));
             }
           }
         }
@@ -550,6 +552,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
       const reader = stream.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let eventType = "";
       let finishSeen = false;
       let finishGrace: Promise<void> | undefined;
       let finishTimer: ReturnType<typeof setTimeout> | undefined;
@@ -620,9 +623,23 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
             const line = buffer.slice(0, newlineIndex);
             buffer = buffer.slice(newlineIndex + 1);
             const trimmed = line.trim();
+            if (trimmed === "") {
+              eventType = "";
+              continue;
+            }
+            if (trimmed.startsWith("event:")) {
+              eventType = trimmed.slice(6).trim();
+              continue;
+            }
             if (!trimmed.startsWith("data:")) continue;
             const data = trimmed.slice(5).trim();
             if (data === "") continue;
+            if (eventType === "error") {
+              throw throwProviderError(
+                `Vendor provider stream reported an error event${data.length > 0 ? `: ${data}` : ""}`,
+                {},
+              );
+            }
             if (data === "[DONE]") {
               yield* finish();
               return;

@@ -430,6 +430,31 @@ describe("vendor provider adapter", () => {
     assert.equal(response.model?.modelId, "gpt-3.5-turbo");
   });
 
+  for (const [label, toolCall] of [
+    ["missing id", { function: { name: "weather", arguments: "{}" } }],
+    ["missing function name", { id: "c1", function: { arguments: "{}" } }],
+    ["non-object tool call", null],
+  ] as const) {
+    it(`invoke rejects a tool call with ${label} instead of silently dropping it`, async () => {
+      const fetch = makeFakeFetch([], {
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        headers: {},
+        json: () => ({ choices: [{ finish_reason: "tool_calls", message: { tool_calls: [toolCall] } }] }),
+      });
+      const adapter = await createVendorProviderFactory({ fetch }).create({}, makeContext());
+      await assert.rejects(adapter.invoke!(REQUEST), (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "provider-failed");
+        assert.equal(error.details?.providerId, VENDOR_ID);
+        assert.equal(error.retryable, false);
+        assert.match(error.message, /invalid tool call|missing an id or name/i);
+        return true;
+      });
+    });
+  }
+
   it("invoke usage fields are non-negative", async () => {
     const recorded: RecordedCall[] = [];
     const fetch = makeFakeFetch(recorded, {
@@ -1140,6 +1165,14 @@ describe("vendor provider stream integrity", () => {
       assertFailed(await run(probe(text)), /upstream overloaded/);
     });
   }
+
+  it("rejects an SSE event: error frame even when its payload has no error property", async () => {
+    const source = probe(
+      textFrame("a") + 'event: error\ndata: {"message":"upstream overloaded"}\n\n' + DONE,
+    );
+    assertFailed(await run(source), /error event.*upstream overloaded/i);
+    assert.equal(source.cancelled(), true);
+  });
 
   it('tolerates "error": null on an ordinary chunk', async () => {
     const chunk = JSON.stringify({ error: null, choices: [{ delta: { content: "a" }, finish_reason: "stop" }] });
