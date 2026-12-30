@@ -1245,35 +1245,35 @@ export class ProviderRuntime {
     const releaseRequest = this.acquireRequest(adapter);
     try {
       const requestId = createId("req");
-        const startedAt = new Date().toISOString();
-        const correlation = this.correlationFrom(options);
-        const base = { providerId, modelId, requestId, method: "invoke" as const, startedAt, ...correlation };
-        const startedPerf = performance.now();
+      const startedAt = new Date().toISOString();
+      const correlation = this.correlationFrom(options);
+      const base = { providerId, modelId, requestId, method: "invoke" as const, startedAt, ...correlation };
+      const startedPerf = performance.now();
+      await this.emitRequestEvent(
+        ProviderEventTypes.RequestStarted,
+        { ...base } satisfies ProviderRequestStartedEventPayload,
+        correlation.correlationId,
+      );
+      try {
+        const response = await invokeProvider(adapter, request, options);
+        this.observeDuration("nexus.provider.invoke.duration", startedPerf, providerId, modelId, "success");
+        this.logger.info("provider invoke completed", { providerId, modelId });
         await this.emitRequestEvent(
-          ProviderEventTypes.RequestStarted,
-          { ...base } satisfies ProviderRequestStartedEventPayload,
+          ProviderEventTypes.RequestCompleted,
+          { ...base, durationMs: performance.now() - startedPerf, outcome: "success" } satisfies ProviderRequestCompletedEventPayload,
           correlation.correlationId,
         );
-        try {
-          const response = await invokeProvider(adapter, request, options);
-          this.observeDuration("nexus.provider.invoke.duration", startedPerf, providerId, modelId, "success");
-          this.logger.info("provider invoke completed", { providerId, modelId });
-          await this.emitRequestEvent(
-            ProviderEventTypes.RequestCompleted,
-            { ...base, durationMs: performance.now() - startedPerf, outcome: "success" } satisfies ProviderRequestCompletedEventPayload,
-            correlation.correlationId,
-          );
-          return response;
-        } catch (error) {
-          const failure =
-            error instanceof ProviderError
-              ? error
-              : toProviderFailure(error, { method: "invoke", providerId, modelId });
-          this.observeDuration("nexus.provider.invoke.duration", startedPerf, providerId, modelId, "error");
-          this.captureFailure(providerId, modelId, "invoke", failure);
-          await this.emitRequestFailure(base, correlation.correlationId, failure, performance.now() - startedPerf);
-          throw failure;
-        }
+        return response;
+      } catch (error) {
+        const failure =
+          error instanceof ProviderError
+            ? error
+            : toProviderFailure(error, { method: "invoke", providerId, modelId });
+        this.observeDuration("nexus.provider.invoke.duration", startedPerf, providerId, modelId, "error");
+        this.captureFailure(providerId, modelId, "invoke", failure);
+        await this.emitRequestFailure(base, correlation.correlationId, failure, performance.now() - startedPerf);
+        throw failure;
+      }
     } finally {
       releaseRequest();
     }
@@ -1293,36 +1293,36 @@ export class ProviderRuntime {
     const releaseRequest = this.acquireRequest(adapter);
     try {
       const requestId = createId("req");
-    const startedAt = new Date().toISOString();
-    const correlation = this.correlationFrom(options);
-    const base = { providerId, modelId, requestId, method: "stream" as const, startedAt, ...correlation };
-    const startedPerf = performance.now();
-    await this.emitRequestEvent(
-      ProviderEventTypes.RequestStarted,
-      { ...base } satisfies ProviderRequestStartedEventPayload,
-      correlation.correlationId,
-    );
-    try {
-      for await (const event of collectProviderStream(adapter, request, options)) {
-        yield event;
-      }
-      this.observeDuration("nexus.provider.stream.duration", startedPerf, providerId, modelId, "success");
-      this.logger.info("provider stream completed", { providerId, modelId });
+      const startedAt = new Date().toISOString();
+      const correlation = this.correlationFrom(options);
+      const base = { providerId, modelId, requestId, method: "stream" as const, startedAt, ...correlation };
+      const startedPerf = performance.now();
       await this.emitRequestEvent(
-        ProviderEventTypes.RequestCompleted,
-        { ...base, durationMs: performance.now() - startedPerf, outcome: "success" } satisfies ProviderRequestCompletedEventPayload,
+        ProviderEventTypes.RequestStarted,
+        { ...base } satisfies ProviderRequestStartedEventPayload,
         correlation.correlationId,
       );
-    } catch (error) {
-      const failure =
-        error instanceof ProviderError
-          ? error
-          : toProviderFailure(error, { method: "stream", providerId, modelId });
-      this.observeDuration("nexus.provider.stream.duration", startedPerf, providerId, modelId, "error");
-      this.captureFailure(providerId, modelId, "stream", failure);
-      await this.emitRequestFailure(base, correlation.correlationId, failure, performance.now() - startedPerf);
-      throw failure;
-    }
+      try {
+        for await (const event of collectProviderStream(adapter, request, options)) {
+          yield event;
+        }
+        this.observeDuration("nexus.provider.stream.duration", startedPerf, providerId, modelId, "success");
+        this.logger.info("provider stream completed", { providerId, modelId });
+        await this.emitRequestEvent(
+          ProviderEventTypes.RequestCompleted,
+          { ...base, durationMs: performance.now() - startedPerf, outcome: "success" } satisfies ProviderRequestCompletedEventPayload,
+          correlation.correlationId,
+        );
+      } catch (error) {
+        const failure =
+          error instanceof ProviderError
+            ? error
+            : toProviderFailure(error, { method: "stream", providerId, modelId });
+        this.observeDuration("nexus.provider.stream.duration", startedPerf, providerId, modelId, "error");
+        this.captureFailure(providerId, modelId, "stream", failure);
+        await this.emitRequestFailure(base, correlation.correlationId, failure, performance.now() - startedPerf);
+        throw failure;
+      }
     } finally {
       releaseRequest();
     }
