@@ -43,7 +43,7 @@ The adapter is additive-only (no new top-level package, no version bump), import
 
 - `baseUrl?: string` — defaults to `https://api.openai.com/v1`; trailing slashes trimmed.
 - `allowInsecureHttp?: boolean` — defaults to `false`. When explicitly `true`, plain HTTP is permitted only for `localhost` names, IPv4 loopback/RFC1918 addresses, and IPv6 loopback/ULA addresses. Public HTTP remains rejected.
-- `apiKey?: string` — used to build the auth header; falls back to `process.env.VENDOR_API_KEY`.
+- `apiKey?: string` — used to build the auth header when supplied. The adapter does not read environment variables; callers are responsible for loading secrets through the configuration layer and injecting the value.
 - `modelCatalog?: readonly string[]` — reserved for future catalog use.
 - `auth?: { type?: "header" | "bearer" | "none"; headerName?: string }` — defaults to bearer header `Authorization`.
 - `fetch?: typeof fetch` — injectable fetch; defaults to global fetch.
