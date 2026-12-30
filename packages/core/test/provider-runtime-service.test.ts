@@ -416,6 +416,93 @@ describe("ProviderRuntime adapter lifecycle", () => {
     });
   });
 
+  it("tracks concurrent adapter disposals and reports every failure at shutdown", async () => {
+    const { runtime, registry } = makeRuntime();
+    const pendingDisposals = [deferred<void>(), deferred<void>()];
+    for (const [index, providerId] of ["acme", "beta"].entries()) {
+      registry.register({
+        providerId,
+        create() {
+          return {
+            descriptor: descriptor({ id: providerId }),
+            async dispose() {
+              await pendingDisposals[index]?.promise;
+              throw new Error(providerId + " close failed");
+            },
+          };
+        },
+      });
+      await runtime.createAdapter(providerId);
+    }
+
+    const firstDisposal = runtime.disposeAdapter("acme");
+    const secondDisposal = runtime.disposeAdapter("beta");
+    const firstFailure = assert.rejects(firstDisposal, isProviderError("provider-failed"));
+    const secondFailure = assert.rejects(secondDisposal, isProviderError("provider-failed"));
+    const shutdown = runtime.disposeAll();
+    pendingDisposals[0]?.resolve();
+    pendingDisposals[1]?.resolve();
+
+    await Promise.all([firstFailure, secondFailure]);
+    await assert.rejects(shutdown, (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.details?.method, "disposeAll");
+      const failures = error.details?.failures as Array<{ providerId: string; message: string }>;
+      assert.deepEqual(
+        failures.map(({ providerId }) => providerId).sort(),
+        ["acme", "beta"],
+      );
+      assert.ok(failures.every(({ message }) => message.includes("close failed")));
+      return true;
+    });
+  });
+
+  it("waits for refreshModels before disposing its adapter at shutdown", async () => {
+    const { runtime, registry } = makeRuntime();
+    const pendingModels = deferred<readonly ModelMetadata[]>();
+    let disposeCalls = 0;
+    registry.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          listModels() {
+            return pendingModels.promise;
+          },
+          dispose() {
+            disposeCalls += 1;
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("acme");
+
+    const refreshing = runtime.refreshModels("acme");
+    const disposingAdapter = runtime.disposeAdapter("acme");
+    const duplicateDisposal = await runtime.disposeAdapter("acme");
+    assert.equal(duplicateDisposal, false);
+    const adapterDisposed = assert.doesNotReject(disposingAdapter);
+    let shutdownSettled = false;
+    const disposingAll = runtime.disposeAll().then(
+      () => {
+        shutdownSettled = true;
+      },
+      (error: unknown) => {
+        shutdownSettled = true;
+        throw error;
+      },
+    );
+
+    await Promise.resolve();
+    assert.equal(disposeCalls, 0);
+    assert.equal(shutdownSettled, false);
+    pendingModels.resolve([model("acme", "chat-mini")]);
+
+    await Promise.all([refreshing, adapterDisposed, disposingAll]);
+    assert.equal(disposeCalls, 1);
+    assert.equal(runtime.hasAdapter("acme"), false);
+  });
+
   it("aggregates cleanup failures from factories that finish after disposal begins", async () => {
     const { runtime, registry } = makeRuntime();
     const pendingAdapter = deferred<ProviderAdapter>();
