@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, it } from "node:test";
 
@@ -218,6 +218,22 @@ describe("Wave 05 dependency direction and safety guards", () => {
 });
 
 describe("Wave 05 documentation consistency", () => {
+  it("indexes every ADR file exactly once", async () => {
+    const index = await readSource("docs/architecture/adr/README.md");
+    const adrDirectory = join(repoRoot, "docs/architecture/adr");
+    const files = (await readdir(adrDirectory)).filter((name) => /^ADR-\d{3}-.+\.md$/.test(name));
+    const fileNumbers = files.map((name) => Number(/^ADR-(\d{3})-/.exec(name)?.[1]));
+    const rowNumbers = [...index.matchAll(/^\|\s*ADR-(\d{3})\s*\|/gm)].map((match) => Number(match[1]));
+
+    assert.equal(new Set(fileNumbers).size, fileNumbers.length, "ADR files must have unique numbers");
+    assert.equal(new Set(rowNumbers).size, rowNumbers.length, "ADR index rows must have unique numbers");
+    assert.deepEqual(
+      [...rowNumbers].sort((left, right) => left - right),
+      [...fileNumbers].sort((left, right) => left - right),
+      "ADR index rows must exactly match the ADR files on disk",
+    );
+  });
+
   it("indexes ADR-037 as Accepted with a Wave 05 row and a matching ADR file", async () => {
     const index = await readSource("docs/architecture/adr/README.md");
     const row = /^\|\s*ADR-037\s*\|(.+)$/m.exec(index);
