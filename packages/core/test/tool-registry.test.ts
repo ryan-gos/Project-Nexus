@@ -100,6 +100,42 @@ describe("tool registry refresh", () => {
     assert.deepEqual(registry.toolNames("other"), []);
   });
 
+  it("does not store a catalog discovered after the source is unregistered", async () => {
+    let finishDiscovery!: (value: ToolCatalog) => void;
+    const discovery = new Promise<ToolCatalog>((resolve) => {
+      finishDiscovery = resolve;
+    });
+    const registry = new ToolRegistry();
+    registry.register({ id: "src", discover: async () => discovery });
+
+    const refreshing = registry.refresh("src");
+    assert.equal(registry.unregister("src"), true);
+    finishDiscovery(catalog("1.0.0", "stale"));
+
+    await assert.rejects(refreshing, NotFoundError);
+    assert.equal(registry.catalogVersion("src"), undefined);
+    assert.deepEqual(registry.toolNames("src"), []);
+  });
+
+  it("invalidates discovery when a source is unregistered and re-registered with the same id", async () => {
+    let finishDiscovery!: (value: ToolCatalog) => void;
+    const discovery = new Promise<ToolCatalog>((resolve) => {
+      finishDiscovery = resolve;
+    });
+    const registry = new ToolRegistry();
+    registry.register({ id: "src", discover: async () => discovery });
+
+    const refreshing = registry.refresh("src");
+    assert.equal(registry.unregister("src"), true);
+    registry.register(staticSource("src", catalog("2.0.0", "current")));
+    finishDiscovery(catalog("1.0.0", "stale"));
+
+    await assert.rejects(refreshing, ConflictError);
+    assert.equal(registry.catalogVersion("src"), undefined);
+    assert.deepEqual(registry.toolNames("src"), []);
+    assert.equal((await registry.refresh("src")).version, "2.0.0");
+  });
+
   it("keeps the previous catalog when discovery fails", async () => {
     let attempt = 0;
     const registry = new ToolRegistry();
@@ -115,6 +151,37 @@ describe("tool registry refresh", () => {
     await assert.rejects(registry.refresh("src"), /gateway down/);
     assert.equal(registry.catalogVersion("src"), "1.0.0");
     assert.deepEqual(registry.toolNames("src"), ["a"]);
+  });
+
+  it("allows concurrent refreshes and commits only the newest request", async () => {
+    let finishFirst!: (value: ToolCatalog) => void;
+    let finishSecond!: (value: ToolCatalog) => void;
+    const firstDiscovery = new Promise<ToolCatalog>((resolve) => {
+      finishFirst = resolve;
+    });
+    const secondDiscovery = new Promise<ToolCatalog>((resolve) => {
+      finishSecond = resolve;
+    });
+    let attempts = 0;
+    const registry = new ToolRegistry();
+    registry.register({
+      id: "src",
+      discover: async () => {
+        attempts += 1;
+        return attempts === 1 ? firstDiscovery : secondDiscovery;
+      },
+    });
+
+    const firstRefresh = registry.refresh("src");
+    const secondRefresh = registry.refresh("src");
+    assert.equal(attempts, 2);
+
+    finishSecond(catalog("2.0.0", "second"));
+    assert.equal((await secondRefresh).version, "2.0.0");
+    finishFirst(catalog("1.0.0", "first"));
+    assert.equal((await firstRefresh).version, "1.0.0");
+    assert.equal(registry.catalogVersion("src"), "2.0.0");
+    assert.deepEqual(registry.toolNames("src"), ["second"]);
   });
 
   it("refreshAll refreshes every registered source in insertion order", async () => {
