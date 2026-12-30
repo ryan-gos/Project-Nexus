@@ -2,15 +2,15 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-27
-- **Wave:** 05 (H1 — Vendor Provider Adapter Engineer)
+- **Wave:** 05 (H1 — Vendor Provider Adapter)
 - **Contract:** none (no contract shape, event or version change; provider contract remains `1.1.0`)
 - **Related:** [ADR-013](./ADR-013-provider-runtime-contract-foundation.md), [ADR-016](./ADR-016-provider-runtime-service.md), [ADR-024](./ADR-024-provider-routing-and-reference-adapter.md), [ADR-031](./ADR-031-provider-conformance-and-fixtures.md)
 
 ## Context
 
-Wave 04 delivered the `checkProviderAdapter` conformance kit and the recorded-fixture provider, but no vendor-shaped adapter existed for the OpenAI-compatible product surface. Wave 05 H1 adds one: `createVendorProviderFactory(options)` producing a `ProviderFactory` for id `vendor.openai-compatible`.
+Wave 04 delivered the `checkProviderAdapter` conformance kit and the recorded-fixture provider, but no vendor-shaped adapter existed for the OpenAI-compatible product surface. Wave 05 H1 adds `createVendorProviderFactory(options)`, producing a `ProviderFactory` for id `vendor.openai-compatible`.
 
-The adapter must be additive-only (no new top-level package, no version bump), import only `@nexus/contracts`, and perform no network access by default. HTTP fetch is injectable through `options.fetch` so tests can record requests without touching the network.
+The adapter is additive-only (no new top-level package, no version bump), imports only `@nexus/contracts`, and performs no network access by default. HTTP fetch is injectable through `options.fetch` so tests can record requests without touching the network.
 
 ## Decision
 
@@ -40,32 +40,38 @@ The adapter must be additive-only (no new top-level package, no version bump), i
 ### 3. Options
 
 `VendorProviderOptions`:
+
 - `baseUrl?: string` — defaults to `https://api.openai.com/v1`; trailing slashes trimmed.
 - `apiKey?: string` — used to build the auth header; falls back to `process.env.VENDOR_API_KEY`.
 - `modelCatalog?: readonly string[]` — reserved for future catalog use.
 - `auth?: { type?: "header" | "bearer" | "none"; headerName?: string }` — defaults to bearer header `Authorization`.
-- `fetch?: typeof fetch` — injectable fetch; defaults to `node:fetch`. Adapters call `options.fetch` when provided else global fetch. Tests inject a recording fake fetch.
+- `fetch?: typeof fetch` — injectable fetch; defaults to global fetch.
+- `toolCallIdentity?: "incremental" | "repeated"` — defaults to `incremental`. In incremental mode non-empty streamed tool-call IDs and function names are appended as fragments. In repeated mode each non-empty value is treated as the complete identity; a conflicting later value is a protocol error. The adapter does not infer the mode.
 
 ### 4. Error mapping rules
 
-- A thrown `fetch` maps to `ProviderError` with `details.category = "provider-failed"` and `cause` set to the underlying error. No additional request is attempted.
-- HTTP non-2xx maps to `ProviderError` with `details.category = "provider-failed"`, `details.status` set to the response status, and `cause` set to an `Error` carrying the body text.
-- All request failures propagate `cause` per the error model.
+- A thrown `fetch` maps to `ProviderError` with `details.category = "provider-failed"` and the original error as `cause`. No additional request is attempted.
+- HTTP non-2xx maps to `ProviderError` with `details.category = "provider-failed"`, `details.status` set, and the response body retained as the cause.
+- Malformed SSE JSON, in-band SSE `error` payloads, invalid streamed tool-call arguments/identity, and stream reader failures map to `ProviderError` with category `provider-failed`.
+- An aborted stream maps to `ProviderError` with category `cancelled`. Reader cancellation is initiated on abort and during generator cleanup.
 
 ### 5. Behavior
 
-- `listModels()` — `GET <baseUrl>/models`; maps `response.data[]` to `ModelMetadata[]` (id, display_name, context_window, max_output_tokens, input_modalities, output_modalities, tool_calling, streaming). Skips entries without a non-empty id.
-- `invoke()` — `POST <baseUrl>/chat/completions` with `{ model, messages, stream: false }`; maps `choices[0].message.content` to `content`, `choices[].finish_reason` to `finishReason` (OpenAI `stop`/`length`/`tool_calls`/`content_filter`/`error`/`cancelled` → canonical `stop`/`length`/`tool-calls`/`content_filter`/`error`/`cancelled`, unknown → `stop`), `tool_calls[]` to `toolCalls`, `usage.prompt_tokens`/`completion_tokens`/`total_tokens` to `usage.inputTokens`/`outputTokens`/`totalTokens` (non-negative finite only).
-- `stream()` — `POST <baseUrl>/chat/completions` with `{ model, messages, stream: true }`; `Accept: text/event-stream`; parses OpenAI SSE `data: {...}` lines into `start`/`delta`/`done` events; `data: [DONE]` terminates. Missing body yields `provider-failed`.
-- `healthCheck()` — returns `{ status: "healthy", checkedAt: ISO }` without network.
+- `listModels()` — `GET <baseUrl>/models`; maps `response.data[]` to `ModelMetadata[]` (`id`, `display_name`, `context_window`, `max_output_tokens`, input/output modalities, tool-calling and streaming flags). Entries without a non-empty id are skipped.
+- `invoke()` — `POST <baseUrl>/chat/completions` with `{ model, messages, stream: false }`; maps message content, tool calls and model. OpenAI finish reasons `stop`/`length`/`tool_calls`/`content_filter`/`error`/`cancelled` map to canonical `stop`/`length`/`tool-calls`/`content_filter`/`error`/`cancelled`; unknown values map to `stop`. Usage counters are included only when finite and non-negative.
+- `stream()` — `POST <baseUrl>/chat/completions` with `{ model, messages, stream: true }` and `Accept: text/event-stream`. SSE `data: {...}` frames map to `start`/`delta`/`tool-call`/`done`; tool-call fragments are accumulated by index and validated before any tool-call event is emitted.
+  - `data: [DONE]` terminates successfully immediately.
+  - Without `[DONE]`, a non-empty `finish_reason` is required before EOF can be considered successful. EOF without a finish reason throws `provider-failed` instead of emitting `done`.
+  - On the first finish reason, a 250 ms grace window begins if usage has not yet arrived. A valid usage frame within the window completes the stream immediately. If the window expires, the reader is cancelled and the stream completes with whatever usage was received (possibly none). EOF after a finish reason also completes.
+  - Malformed JSON and non-null in-band `error` payloads fail the stream. Abort rejects with category `cancelled`; abort/consumer cleanup cancels the reader, clears the timer and releases its lock.
+- `healthCheck()` — returns `{ status: "healthy", checkedAt: ISO, message: "vendor adapter is ready" }` without network.
 - `dispose()` — idempotent no-op.
 
 ### 6. Tests
 
-`packages/cli/test/vendor-provider.test.ts` uses a fake recording fetch (no real network): asserts auth header correctness, request body model/messages, `listModels` mapping, `invoke` mapping including `finishReason`/non-negative `usage` fields, stream mapping `start`/`delta`/`done`, `healthCheck` healthy/unavailable, fetch throw → `ProviderError` category `provider-failed` with `cause`, and capability check `chat.completion` present. Runs `checkProviderAdapter` against the adapter (fake fetch) asserting `ok=true`.
+`packages/cli/test/vendor-provider.test.ts` uses a fake recording fetch (no real network). Coverage includes auth, request mapping, model and usage mapping, streamed events and tool calls, malformed/error frames, abnormal EOF, usage grace handling, abort/consumer cancellation and reader cleanup, and the conformance kit using fake fetch.
 
 ### 7. Consequences
 
-- Boundary pins trip for two new `packages/*/src` files; `tests/*` are not edited (per AGENTS.md rule and prior wave practice — reported to conductor).
 - No runtime dependencies; Node built-ins only.
 - No contract version change; provider contract remains `1.1.0`.
