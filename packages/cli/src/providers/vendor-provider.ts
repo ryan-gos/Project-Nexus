@@ -552,6 +552,10 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
               streamedModel = { providerId: VENDOR_PROVIDER_ID, modelId: parsed["model"] as string };
             }
           }
+          if (finishSeen) {
+            yield* finish();
+            return;
+          }
           if (done) break;
         }
         // Without [DONE], only a finish_reason shows that the response was not cut off.

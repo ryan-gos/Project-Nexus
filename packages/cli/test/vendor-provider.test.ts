@@ -741,6 +741,14 @@ describe("vendor provider stream integrity", () => {
     assertDone(await run(probe(textFrame("abc", "length"))), "abc", "length");
   });
 
+  it("completes on finish_reason while the connection stays open, once, and cancels/releases the reader", async () => {
+    const source = probe(textFrame("abc", "stop"), "open");
+    const result = await run(source);
+    assertDone(result, "abc");
+    assert.equal(source.cancelled(), true);
+    assert.equal(source.body.locked, false);
+  });
+
   it("accepts [DONE] without a finish_reason", async () => {
     assertDone(await run(probe(textFrame("abc") + DONE)), "abc");
   });
