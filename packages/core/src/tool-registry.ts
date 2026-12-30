@@ -130,8 +130,10 @@ function assertCatalog(sourceId: string, value: unknown): ToolCatalog {
  */
 export class ToolRegistry {
   private readonly sources = new Map<string, ToolSource>();
+  private readonly registrationGenerations = new Map<string, number>();
   private readonly catalogs = new Map<string, ToolCatalog>();
   private readonly logger?: Logger;
+  private nextRegistrationGeneration = 0;
 
   constructor(options: ToolRegistryOptions = {}) {
     this.logger = options.logger;
@@ -149,12 +151,15 @@ export class ToolRegistry {
       throw new ConflictError(`Tool source "${id}" is already registered`, { details: { sourceId: id } });
     }
     this.sources.set(id, source);
+    this.nextRegistrationGeneration += 1;
+    this.registrationGenerations.set(id, this.nextRegistrationGeneration);
     if (options.replace === true) this.catalogs.delete(id);
     this.logger?.info("tool source registered", { sourceId: id });
   }
 
   unregister(sourceId: string): boolean {
     const removed = this.sources.delete(sourceId);
+    this.registrationGenerations.delete(sourceId);
     this.catalogs.delete(sourceId);
     if (removed) this.logger?.info("tool source unregistered", { sourceId });
     return removed;
@@ -177,7 +182,20 @@ export class ToolRegistry {
     if (source === undefined) {
       throw new NotFoundError(`Tool source "${sourceId}" is not registered`, { details: { sourceId } });
     }
-    const catalog = assertCatalog(sourceId, await source.discover(signal));
+    const generation = this.registrationGenerations.get(sourceId);
+    const discovered = await source.discover(signal);
+    if (
+      this.sources.get(sourceId) !== source ||
+      this.registrationGenerations.get(sourceId) !== generation
+    ) {
+      if (!this.sources.has(sourceId)) {
+        throw new NotFoundError(`Tool source "${sourceId}" is no longer registered`, { details: { sourceId } });
+      }
+      throw new ConflictError(`Tool source "${sourceId}" changed while its catalog was being refreshed`, {
+        details: { sourceId },
+      });
+    }
+    const catalog = assertCatalog(sourceId, discovered);
     this.catalogs.set(sourceId, catalog);
     this.logger?.info("tool catalog refreshed", {
       sourceId,
