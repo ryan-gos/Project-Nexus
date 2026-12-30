@@ -682,6 +682,9 @@ export class ProviderRuntime {
   private readonly modelCatalog = new Map<string, ModelMetadata[]>();
   private readonly inFlightCreates = new Set<Promise<ProviderAdapter>>();
   private readonly inFlightDisposals = new Set<Promise<ProviderError | undefined>>();
+  private readonly adapterCreationQueues = new Map<string, Promise<void>>();
+  private readonly activeRequests = new Map<ProviderAdapter, number>();
+  private readonly adapterIdleWaiters = new Map<ProviderAdapter, Set<() => void>>();
   private readonly lateDisposalFailures: Array<{ providerId: string; error: ProviderError }> = [];
   private lifecycleState: "open" | "disposing" | "disposed" = "open";
   private disposeAllPromise: Promise<void> | undefined;
@@ -1028,7 +1031,14 @@ export class ProviderRuntime {
       () => this.inFlightCreates.delete(task),
       () => this.inFlightCreates.delete(task),
     );
-    void this.createAdapterInternal(providerId, config).then(resolveTask, rejectTask);
+    const previous = this.adapterCreationQueues.get(providerId) ?? Promise.resolve();
+    const creation = previous.then(() => this.createAdapterInternal(providerId, config));
+    const queueTail = creation.then(() => undefined, () => undefined);
+    this.adapterCreationQueues.set(providerId, queueTail);
+    void queueTail.then(() => {
+      if (this.adapterCreationQueues.get(providerId) === queueTail) this.adapterCreationQueues.delete(providerId);
+    });
+    void creation.then(resolveTask, rejectTask);
     return task;
   }
 
@@ -1042,6 +1052,7 @@ export class ProviderRuntime {
     const previous = this.adapters.get(providerId);
     if (previous !== undefined) {
       try {
+        await this.waitForAdapterIdle(previous);
         const failure = await this.trackDisposal(providerId, previous);
         if (failure !== undefined) throw failure;
       } catch (error) {
@@ -1072,6 +1083,7 @@ export class ProviderRuntime {
     if (adapter === undefined) return false;
     this.adapters.delete(providerId);
     this.modelCatalog.delete(providerId);
+    await this.waitForAdapterIdle(adapter);
     const failure = await this.trackDisposal(providerId, adapter);
     if (failure !== undefined) throw failure;
     return true;
@@ -1107,6 +1119,7 @@ export class ProviderRuntime {
     const failures = this.lateDisposalFailures.splice(0);
     for (const [providerId, adapter] of entries) {
       try {
+        await this.waitForAdapterIdle(adapter);
         await this.disposeInstance(providerId, adapter);
       } catch (error) {
         const failure =
@@ -1167,10 +1180,40 @@ export class ProviderRuntime {
     return task;
   }
 
-  private runtimeClosedError(providerId: string): ProviderError {
+  private acquireRequest(adapter: ProviderAdapter): () => void {
+    this.activeRequests.set(adapter, (this.activeRequests.get(adapter) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const active = this.activeRequests.get(adapter) ?? 0;
+      if (active <= 1) {
+        this.activeRequests.delete(adapter);
+        const waiters = this.adapterIdleWaiters.get(adapter);
+        this.adapterIdleWaiters.delete(adapter);
+        for (const resolve of waiters ?? []) resolve();
+      } else {
+        this.activeRequests.set(adapter, active - 1);
+      }
+    };
+  }
+
+  private waitForAdapterIdle(adapter: ProviderAdapter): Promise<void> {
+    if ((this.activeRequests.get(adapter) ?? 0) === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      let waiters = this.adapterIdleWaiters.get(adapter);
+      if (waiters === undefined) {
+        waiters = new Set();
+        this.adapterIdleWaiters.set(adapter, waiters);
+      }
+      waiters.add(resolve);
+    });
+  }
+
+  private runtimeClosedError(providerId: string, method = "createAdapter"): ProviderError {
     return new ProviderError("Provider runtime is disposing or disposed", {
       retryable: false,
-      details: { category: "invalid-request", method: "createAdapter", providerId },
+      details: { category: "invalid-request", method, providerId },
     });
   }
 
@@ -1199,8 +1242,9 @@ export class ProviderRuntime {
     const adapter = this.requireAdapter(providerId, "invoke");
     this.requireCapability(adapter, providerId, "invoke");
     this.assertModelListed(providerId, modelId);
-
-    const requestId = createId("req");
+    const releaseRequest = this.acquireRequest(adapter);
+    try {
+      const requestId = createId("req");
     const startedAt = new Date().toISOString();
     const correlation = this.correlationFrom(options);
     const base = { providerId, modelId, requestId, method: "invoke" as const, startedAt, ...correlation };
@@ -1230,6 +1274,9 @@ export class ProviderRuntime {
       await this.emitRequestFailure(base, correlation.correlationId, failure, performance.now() - startedPerf);
       throw failure;
     }
+    } finally {
+      releaseRequest();
+    }
   }
 
   /** Streams provider events through the runtime dispatch rules. */
@@ -1243,8 +1290,9 @@ export class ProviderRuntime {
     const adapter = this.requireAdapter(providerId, "stream");
     this.requireCapability(adapter, providerId, "stream");
     this.assertModelListed(providerId, modelId);
-
-    const requestId = createId("req");
+    const releaseRequest = this.acquireRequest(adapter);
+    try {
+      const requestId = createId("req");
     const startedAt = new Date().toISOString();
     const correlation = this.correlationFrom(options);
     const base = { providerId, modelId, requestId, method: "stream" as const, startedAt, ...correlation };
@@ -1274,6 +1322,9 @@ export class ProviderRuntime {
       this.captureFailure(providerId, modelId, "stream", failure);
       await this.emitRequestFailure(base, correlation.correlationId, failure, performance.now() - startedPerf);
       throw failure;
+    }
+    } finally {
+      releaseRequest();
     }
   }
 
@@ -1322,6 +1373,7 @@ export class ProviderRuntime {
   }
 
   private requireAdapter(providerId: string, method: "invoke" | "stream"): ProviderAdapter {
+    if (this.lifecycleState !== "open") throw this.runtimeClosedError(providerId, method);
     const adapter = this.adapters.get(providerId);
     if (adapter === undefined) {
       throw new ProviderError(
