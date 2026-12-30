@@ -915,6 +915,18 @@ describe("vendor provider streaming tool calls", () => {
     assertCalls(events, [{ id: "call_1", name: "get_weather", arguments: { city: "上海" } }]);
   });
 
+  it("accepts a successful tool-call SSE frame larger than the error text limit", async () => {
+    const text = "x".repeat(9_000);
+    const argumentsValue = JSON.stringify({ text });
+    const events = await collect(
+      sse(
+        frame([{ index: 0, id: "call-large", function: { name: "read", arguments: argumentsValue } }]),
+        finished,
+      ),
+    );
+    assertCalls(events, [{ id: "call-large", name: "read", arguments: { text } }]);
+  });
+
   it("keeps interleaved parallel calls apart and emits them in index order", async () => {
     const events = await collect(
       sse(
@@ -1203,7 +1215,7 @@ describe("vendor provider stream integrity", () => {
 
   it("accepts successful SSE content larger than the remote error text limit", async () => {
     const content = "x".repeat(9_000);
-    assertDone(await run(probe(textFrame(content, "stop") + DONE)), content);
+    assertDone(await run(probe(`event: message\n${textFrame(content, "stop")}${DONE}`)), content);
   });
 
   it("completes on finish_reason while the connection stays open, once, and cancels/releases the reader", async () => {
@@ -1345,6 +1357,16 @@ describe("vendor provider stream integrity", () => {
     assert.equal(error.message.includes(apiKey), false);
     assert.ok(error.message.includes("[redacted]"));
     assert.equal((error.cause as Error).message.includes(apiKey), false);
+  });
+
+  it("bounds and cancels a named message event with an oversized in-band error", async () => {
+    const message = `upstream ${"x".repeat(10_000)}`;
+    const source = probe(
+      `event: message\ndata: ${JSON.stringify({ error: { message } })}\n\n` + DONE,
+    );
+    const error = assertFailed(await run(source), /reported an error/);
+    assert.ok(new TextEncoder().encode((error.cause as Error).message).byteLength <= 8 * 1024);
+    assert.equal(source.cancelled(), true);
   });
 
   it("rejects an SSE event: error frame even when its payload has no error property", async () => {

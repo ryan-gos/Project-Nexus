@@ -813,10 +813,11 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
               if (data !== "") {
                 const nextByteLength =
                   eventDataByteLength + (eventData.length > 0 ? 1 : 0) + utf8ByteLength(data);
-                if (eventType === "error" && nextByteLength > MAX_ERROR_BODY_BYTES) {
-                  throwSseErrorEvent([...eventData, data].join("\n"));
+                const dataLimit = eventType === "error" ? MAX_ERROR_BODY_BYTES : MAX_PENDING_SSE_EVENT_BYTES;
+                if (nextByteLength > dataLimit) {
+                  if (eventType === "error") throwSseErrorEvent([...eventData, data].join("\n"));
+                  throwOversizedSseEvent();
                 }
-                if (eventType === "" && nextByteLength > MAX_PENDING_SSE_EVENT_BYTES) throwOversizedSseEvent();
                 eventData.push(data);
                 eventDataByteLength = nextByteLength;
               }
@@ -836,10 +837,13 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
                 eventDataByteLength +
                 (eventData.length > 0 && pendingData.length > 0 ? 1 : 0) +
                 utf8ByteLength(pendingData);
-              if (eventType === "error" && pendingByteLength > MAX_ERROR_BODY_BYTES) {
-                throwSseErrorEvent([...eventData, pendingData].filter((entry) => entry.length > 0).join("\n"));
+              const dataLimit = eventType === "error" ? MAX_ERROR_BODY_BYTES : MAX_PENDING_SSE_EVENT_BYTES;
+              if (pendingByteLength > dataLimit) {
+                if (eventType === "error") {
+                  throwSseErrorEvent([...eventData, pendingData].filter((entry) => entry.length > 0).join("\n"));
+                }
+                throwOversizedSseEvent();
               }
-              if (eventType === "" && pendingByteLength > MAX_PENDING_SSE_EVENT_BYTES) throwOversizedSseEvent();
             }
           }
           // SSE events are dispatched on a blank line. If the stream EOFs with a
