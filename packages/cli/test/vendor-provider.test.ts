@@ -670,6 +670,29 @@ describe("vendor provider stream integrity", () => {
     return { body, cancelled: () => cancelled };
   }
 
+  function probeChunks(chunks: string[], ending: "close" | "open" = "close"): Probe {
+    let cancelled = false;
+    let index = 0;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          const text = chunks[index++];
+          if (text !== undefined) {
+            controller.enqueue(encoder.encode(text));
+            return;
+          }
+          if (ending === "close") controller.close();
+          else return new Promise<void>(() => undefined);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    return { body, cancelled: () => cancelled };
+  }
+
   async function adapterFor(body: ReadableStream<Uint8Array>, recorded: RecordedCall[] = []) {
     const fetch = makeFakeFetch(recorded, { ok: true, status: 200, statusText: "OK", headers: {}, body });
     return await createVendorProviderFactory({ fetch }).create({}, makeContext());
@@ -745,6 +768,76 @@ describe("vendor provider stream integrity", () => {
     const source = probe(textFrame("abc", "stop"), "open");
     const result = await run(source);
     assertDone(result, "abc");
+    assert.equal(source.cancelled(), true);
+    assert.equal(source.body.locked, false);
+  });
+
+  const usage = { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 };
+  const usageFrame = `data: ${JSON.stringify({ choices: [], usage })}\n\n`;
+
+  it("includes usage carried on the finish_reason frame", async () => {
+    const frame = JSON.stringify({
+      choices: [{ delta: { content: "abc" }, finish_reason: "stop" }],
+      usage,
+    });
+    const result = await run(probe(`data: ${frame}\n\n`, "open"));
+    assertDone(result, "abc");
+    const done = result.events.find((event) => event.type === "done");
+    assert.deepEqual(done?.type === "done" ? done.response.usage : undefined, {
+      inputTokens: 2,
+      outputTokens: 3,
+      totalTokens: 5,
+    });
+  });
+
+  it("includes usage from a separate SSE frame after finish_reason", async () => {
+    const result = await run(probeChunks([textFrame("abc", "stop"), usageFrame], "open"));
+    assertDone(result, "abc");
+    const done = result.events.find((event) => event.type === "done");
+    assert.deepEqual(done?.type === "done" ? done.response.usage : undefined, {
+      inputTokens: 2,
+      outputTokens: 3,
+      totalTokens: 5,
+    });
+  });
+
+  it("finishes after the usage grace period when no usage arrives and the connection stays open", async () => {
+    const source = probe(textFrame("abc", "stop"), "open");
+    const result = await run(source);
+    assertDone(result, "abc");
+    const done = result.events.find((event) => event.type === "done");
+    assert.equal(done?.type === "done" ? done.response.usage : undefined, undefined);
+    assert.equal(source.cancelled(), true);
+    assert.equal(source.body.locked, false);
+  });
+
+  it("finishes and cancels an open connection after usage arrives", async () => {
+    const source = probeChunks([textFrame("abc", "stop"), usageFrame], "open");
+    const result = await run(source);
+    assertDone(result, "abc");
+    assert.deepEqual(
+      result.events.find((event) => event.type === "done")?.type === "done"
+        ? result.events.find((event) => event.type === "done")?.response.usage
+        : undefined,
+      { inputTokens: 2, outputTokens: 3, totalTokens: 5 },
+    );
+    assert.equal(source.cancelled(), true);
+    assert.equal(source.body.locked, false);
+  });
+
+  it("cancels after finish_reason while waiting for usage without emitting done", async () => {
+    const source = probe(textFrame("", "stop"), "open");
+    const adapter = await adapterFor(source.body);
+    const controller = new AbortController();
+    const iterator = adapter.stream!(REQUEST, { signal: controller.signal })[Symbol.asyncIterator]();
+    assert.equal((await iterator.next()).value?.type, "start");
+    const pending = iterator.next();
+    setImmediate(() => controller.abort());
+    await assert.rejects(within(pending), (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.details?.category, "cancelled");
+      return true;
+    });
     assert.equal(source.cancelled(), true);
     assert.equal(source.body.locked, false);
   });

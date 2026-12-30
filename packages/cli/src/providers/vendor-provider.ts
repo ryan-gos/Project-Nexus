@@ -23,6 +23,7 @@ const VENDOR_CONTRACT_VERSION = "1.1.0";
 const DEFAULT_BASE_URL = "https://api.openai.com/v1";
 const DEFAULT_AUTH_TYPE: "header" | "bearer" | "none" = "bearer";
 const DEFAULT_HEADER_NAME = "Authorization";
+const STREAM_USAGE_GRACE_MS = 250;
 
 export type VendorAuthType = "header" | "bearer" | "none";
 
@@ -468,6 +469,9 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
       const decoder = new TextDecoder();
       let buffer = "";
       let finishSeen = false;
+      let finishGrace: Promise<void> | undefined;
+      let finishTimer: ReturnType<typeof setTimeout> | undefined;
+      let usageSeen = false;
       const pendingToolCalls = new Map<number, PendingToolCall>();
       let startSent = false;
       let streamedContent = "";
@@ -502,10 +506,29 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
         // The request may have been aborted after the response arrived but before the listener.
         throwIfAborted();
         while (true) {
-          const { value, done } = await reader.read().catch((cause: unknown) => {
-            throwIfAborted();
-            throw throwProviderError("Vendor provider stream read failed", { cause });
-          });
+          let readResult: { value?: Uint8Array; done: boolean };
+          if (finishGrace === undefined) {
+            readResult = await reader.read().catch((cause: unknown) => {
+              throwIfAborted();
+              throw throwProviderError("Vendor provider stream read failed", { cause });
+            });
+          } else {
+            const pendingRead = reader.read().then(
+              (result) => ({ type: "read" as const, result }),
+              (cause: unknown) => {
+                throwIfAborted();
+                throw throwProviderError("Vendor provider stream read failed", { cause });
+              },
+            );
+            const timedRead = finishGrace.then(() => ({ type: "timeout" as const }));
+            const result = await Promise.race([pendingRead, timedRead]);
+            if (result.type === "timeout") {
+              cancelReader();
+              break;
+            }
+            readResult = result.result;
+          }
+          const { value, done } = readResult;
           throwIfAborted();
           // Terminate a final line that arrived without a newline.
           buffer += done ? `${decoder.decode()}\n` : decoder.decode(value, { stream: true });
@@ -524,6 +547,13 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
             }
             const parsed = parseStreamData(data);
             if (!isRecord(parsed)) continue;
+            if (isRecord(parsed["usage"]) && streamedUsage === undefined) {
+              const usage = mapUsage(parsed["usage"]);
+              if (usage !== undefined) {
+                streamedUsage = usage;
+                usageSeen = true;
+              }
+            }
             const choices = parsed["choices"];
             if (!Array.isArray(choices) || choices.length === 0) continue;
             const choice = choices[0];
@@ -542,17 +572,19 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
             }
             if (isRecord(delta)) accumulateToolCalls(pendingToolCalls, delta["tool_calls"], options.toolCallIdentity ?? "incremental");
             if (typeof finishReason === "string" && finishReason.length > 0) {
-              finishSeen = true;
+              if (!finishSeen) {
+                finishSeen = true;
+                finishGrace = new Promise((resolve) => {
+                  finishTimer = setTimeout(resolve, STREAM_USAGE_GRACE_MS);
+                });
+              }
               streamedFinishReason = mapFinishReason(finishReason);
-            }
-            if (isRecord(parsed["usage"]) && streamedUsage === undefined) {
-              streamedUsage = mapUsage(parsed["usage"]);
             }
             if (typeof parsed["model"] === "string" && streamedModel === undefined) {
               streamedModel = { providerId: VENDOR_PROVIDER_ID, modelId: parsed["model"] as string };
             }
           }
-          if (finishSeen) {
+          if (finishSeen && usageSeen) {
             yield* finish();
             return;
           }
@@ -566,6 +598,7 @@ function createVendorAdapter(options: VendorProviderOptions): ProviderAdapter {
         yield* finish();
       } finally {
         signal?.removeEventListener("abort", cancelReader);
+        if (finishTimer !== undefined) clearTimeout(finishTimer);
         // Not awaited: an underlying source that never settles its cancel must not hang the consumer.
         cancelReader();
         try {
