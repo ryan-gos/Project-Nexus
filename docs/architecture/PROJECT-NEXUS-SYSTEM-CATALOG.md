@@ -30,6 +30,7 @@ A design document, interface, stub, passing unit test or directory does not alon
 6. The seven adapter families in §4 are architecture boundaries, not additional systems.
 7. Chat, voice, proactive assistance, desktop perception and Computer Use are product experiences composed from existing systems.
 8. The implementation status table in §10 is a snapshot, not a permanent assertion. Re-audit the default branch before changing statuses.
+9. Documentation-Implementation Synchronization is a global architecture principle, not a nineteenth core system or ninth cross-cutting capability. Keep specifications, implementation states, test evidence, dependencies and Wave progress aligned with the verified code revision; update only affected documents, record unresolved discrepancies and never treat target behavior as implemented without evidence.
 
 ---
 

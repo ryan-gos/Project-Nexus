@@ -20,6 +20,7 @@ These are target specifications, not claims that every capability is implemented
 | [Cross-Cutting Capabilities](CROSS-CUTTING-CAPABILITIES.md) | Observability, Reliability, Sync, API Gateway, Policy Engine, Release Engineering, Specification, Automation |
 | [UI/UX Detailed Specification](UI-UX-DETAILED-SPECIFICATION.md) | Product shell, conversation, workspace, agents, workflows, memory, providers, cost, extensions, developer, security, accessibility and UX acceptance |
 | [Adapter Architecture Specification](ADAPTER-ARCHITECTURE-SPECIFICATION.md) | Runtime, Provider, MCP, Plugin, Storage, UI and Browser adapters; Browser DOM/Visual/Code/Runtime sub-adapters |
+| [Implementation plan and evidence](../planning/IMPLEMENTATION-ROADMAP.md) | Evidence-backed 18-system, 8-capability, 7-adapter matrices, dependency map, Wave plan, ADR register, validation and documentation drift at `c6f6daf` (planning, not an implementation claim) |
 | [UI Component and Interaction Contracts](UI-COMPONENT-AND-INTERACTION-SPECIFICATION.md) | Component-level contracts, props/intents, event reconciliation, keyboard/accessibility and UX states |
 | [Agent and Tool Execution Protocol](AGENT-TOOL-EXECUTION-SPECIFICATION.md) | Agent descriptors, task envelopes, lifecycle, tool invocation, retries, checkpoints and results |
 | [Provider Registry, Routing and Cost](PROVIDER-REGISTRY-ROUTING-AND-COST-SPECIFICATION.md) | Provider/model registry, capability matching, routing, fallback, circuit breakers, streaming and budgets |

@@ -2,6 +2,8 @@
 
 > This backlog identifies choices that must be resolved through ADRs. It deliberately does not preselect technologies without evidence.
 
+> **Identifier warning:** The `ADR-001` etc. labels in this target-spec backlog are provisional local row labels, not accepted ADR numbers. `docs/architecture/adr/README.md` already assigns those IDs to other decisions. Resolve each open question against the accepted register by title and allocate a unique ID only when recording a new decision; do not infer acceptance or overwrite accepted ADRs.
+
 ## 1. ADR lifecycle
 
 PROPOSED → INVESTIGATING → ACCEPTED or REJECTED → SUPERSEDED where applicable. Each ADR records context, constraints, options, evaluation criteria, decision, consequences, security impact, migration, rollback, owner, reviewers and date.

@@ -116,7 +116,7 @@ Shows actor, action, target, decision, reason, timestamp, correlation and policy
 ## 8. Shared state and event rules
 
 - UI query caches are disposable projections, not authoritative records.
-- Every mutation has pending/confirmed/rejected/unknown states.
+- Every mutation has pending/confirmed/rejected/expired/unknown states.
 - Reconnect triggers version/cursor reconciliation.
 - Duplicate event IDs are idempotently ignored.
 - Older entity versions cannot overwrite newer versions.

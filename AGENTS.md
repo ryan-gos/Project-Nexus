@@ -28,6 +28,7 @@ Workspace rules for every contributor (human or automated).
 10. Do not add new top-level systems, packages, or runtime dependencies without an accepted architecture decision in `docs/architecture/` and an approved scope change.
 11. Every behavior change ships with tests; `npm run verify` must pass.
 12. `TODO`/`FIXME` comments must name an owner: `TODO(owner): ...`.
+13. Every development or review task checks documentation impact. Update only affected specifications, contracts, architecture, tests, and implementation/Wave records, with code, test, CI or other verifiable evidence. After merge and integration verification, reconcile the implementation matrix and Wave status against the merge SHA. Record unresolved code/spec conflicts and mark incomplete documentation sync explicitly; never report a target spec or a passing test as a shipped feature.
 
 ## Where things live
 

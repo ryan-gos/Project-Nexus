@@ -10,15 +10,17 @@ Project Nexus is a contract-first, modular runtime for composing agents, provide
 
 ## Implementation status
 
+The table below describes delivered **slices**, not completion of the full target systems in `docs/specifications/`. See the evidence-backed [implementation roadmap](docs/planning/IMPLEMENTATION-ROADMAP.md) and [18-system matrix](docs/planning/SYSTEM-IMPLEMENTATION-MATRIX.md) for target-level status, missing capabilities and tests. A test file or a target specification alone is not proof of delivery.
+
 | Area | Status | Summary |
 | --- | --- | --- |
 | Contracts and errors | Implemented | Versioned Provider, Agent and Session contracts; typed `NexusError` hierarchy |
 | Kernel and modules | Implemented | Lifecycle, module registry, event bus, service container and composition |
-| Provider runtime | Implemented | Registry, model catalog, adapter lifecycle and chat/stream dispatch |
+| Provider runtime | Partial | Registry, model catalog, adapter lifecycle and chat/stream dispatch |
 | Provider implementations | Partial | Echo, Fixture and OpenAI-compatible Vendor adapters exist; fallback, retry and circuit breaker are not complete |
-| Agent runtime | Implemented | Agent registry, runner, tool policy and session bridge |
+| Agent runtime | Partial | Agent registry, runner, tool policy and session bridge |
 | Orchestration | Partial | `AgentRunner`/CLI `run` supports one agent task; there is no full H2 orchestrator |
-| Session management | Implemented | In-memory and SQLite-backed session stores, checkpoints and resume |
+| Session management | Partial | In-memory and SQLite-backed session stores, checkpoints and resume |
 | SQLite | Implemented | `node:sqlite` database abstraction, migrations, serialized connection operations and session persistence |
 | OmniRoute skills | Partial | `ToolRegistry` and a 3.x OmniRoute skill adapter/CLI are implemented; this is not a complete OmniRoute Provider Adapter |
 | CLI | Implemented | Workspace, session, skills and `run` commands |

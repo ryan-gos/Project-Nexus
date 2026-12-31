@@ -72,6 +72,8 @@
 
 **Acceptance:** reproducible builds where feasible, signature verification, corrupted artifact rejection, staged rollout, migration failure, rollback and compatibility.
 
+**Documentation-Implementation Synchronization:** each release checks documentation impact against the verified source revision. After merge and integration verification, reconcile implementation and Wave records with code, tests, CI and merge SHA; report unfinished synchronization as an open delivery item. Update only affected documentation.
+
 ## 7. Specification
 
 **Purpose:** Maintain traceable, versioned requirements and decisions that agents/developers can implement reliably.
@@ -84,6 +86,8 @@
 
 **Acceptance:** link/ID checks where feasible; review traceability, stale references, status accuracy and frozen-baseline consistency.
 
+**Documentation-Implementation Synchronization:** evidence backs every implementation state; review affected documents for each change, record code/spec conflicts explicitly and never present target specifications as shipped behavior.
+
 ## 8. Automation
 
 **Purpose:** Safely run event-triggered and scheduled tasks.
@@ -95,6 +99,8 @@
 **Safety:** trigger origin does not imply permission. External webhooks/repository content are untrusted. High-impact actions require approval. Retries bounded; poison messages enter dead-letter state. Pause/disable stops new runs and defines in-flight behavior.
 
 **Acceptance:** duplicate/out-of-order triggers, concurrency, retries, dead-letter recovery, pause/disable, approval expiry, redaction and budget exhaustion.
+
+**Documentation synchronization:** future automation checks links, IDs, status evidence and affected-document inventory against the exact revision; it flags drift but never silently declares implementation complete or grants merge authority. No such automation is claimed to exist yet.
 
 ## 9. Shared invariants
 

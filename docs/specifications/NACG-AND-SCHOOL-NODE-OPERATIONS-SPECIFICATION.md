@@ -27,6 +27,8 @@ A Developer task must include reproduction evidence or explicit unknown, scope, 
 
 Reviewer MUST be a separate Agent Session with independent context and no shared write credentials. Reviewer inspects diff against base, requirement, tests, security boundaries and repository conventions. Reviewer output is APPROVE or REQUEST_CHANGES with evidence and exact locations. Reviewer does not edit the Developer branch. A new commit invalidates approval for the old head SHA.
 
+**Documentation impact:** reviewer checks affected specifications, contracts, architecture, implementation status and Wave records against verifiable evidence. Unresolved synchronization is reported, not counted as complete; the independent reviewer does not edit the developer branch.
+
 Cross-system changes require two independent reviews. Database, Provider Runtime, Orchestrator core and security-sensitive changes use strict review and human approval as configured. No reviewer identity may be used to bypass platform rules.
 
 ## 6. CI and merge gate

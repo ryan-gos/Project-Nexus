@@ -2,7 +2,7 @@
 
 **Status:** Implemented
 **Scope:** additive cost estimation, usage grouping, and budget checks in `@nexus/core`
-**ADR:** [ADR-036](../../architecture/adr/ADR-036-cost-budget-tracking.md)
+**ADR:** [ADR-036](../architecture/adr/ADR-036-cost-budget-tracking.md)
 
 ## Delivered
 
