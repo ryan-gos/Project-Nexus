@@ -33,6 +33,8 @@ This document evaluates the open decision. It does not close `OPEN-PROVIDER-SCHE
 
 The existing runtime already provides request timeout/cancellation, model discovery, basic capability gates, normalized request events and a conformance kit. This evaluation must extend those foundations rather than duplicate them.
 
+The subordinate provider specification already states the target event metadata (request ID, sequence, schema version and correlation). The gap described here is that the concrete v1.1 contract and runtime implementation do not yet fully model and enforce that target—not that the architecture has no stated requirement.
+
 ## 3. Options
 
 ### Option A — Continue extending flat v1.1 types
