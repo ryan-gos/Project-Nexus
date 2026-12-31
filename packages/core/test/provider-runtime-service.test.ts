@@ -249,6 +249,161 @@ describe("ProviderRuntime health checks", () => {
     assert.deepEqual([...result.keys()], ["a"]);
     assert.equal(await runtime.disposeAdapter("a"), true);
   });
+  it("never probes the previous adapter while replacement disposes it", async () => {
+    const { runtime, registry } = makeRuntime();
+    const pending = deferred<ProviderHealth>();
+    const probeOrder: string[] = [];
+    let instance = 0;
+    registry.register({
+      providerId: "acme",
+      create() {
+        instance += 1;
+        const current = instance;
+        return {
+          descriptor: descriptor(),
+          healthCheck: () => {
+            probeOrder.push("probe-" + String(current));
+            return current === 1 ? pending.promise : { status: "degraded", checkedAt: "2027-01-01T00:00:00.000Z" };
+          },
+          dispose() {
+            probeOrder.push("dispose-" + String(current));
+          },
+        };
+      },
+    });
+    const firstAdapter = await runtime.createAdapter("acme");
+    const probing = runtime.checkHealth("acme");
+    await Promise.resolve();
+    const replacing = runtime.createAdapter("acme");
+    pending.resolve({ status: "healthy", checkedAt: "2027-01-01T00:00:00.000Z" });
+    const result = await probing;
+    const replacement = await replacing;
+    assert.notEqual(firstAdapter, replacement);
+    assert.deepEqual(probeOrder, ["probe-1", "dispose-1"], "old adapter is probed once, then disposed");
+    assert.equal(result.get("acme")?.status, "healthy");
+    assert.deepEqual([...result.keys()], ["acme"]);
+    probeOrder.length = 0;
+    await runtime.checkHealth("acme");
+    assert.deepEqual(probeOrder, ["probe-2"], "only the replacement adapter is probed after replacement");
+    await runtime.disposeAdapter("acme");
+  });
+
+  it("rejects healthCheck, refreshModels, invoke and stream on an adapter being disposed by replacement", async () => {
+    const { runtime, registry } = makeRuntime();
+    const pendingDispose = deferred<void>();
+    let disposeEntered = false;
+    let providerCalls = 0;
+    registry.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          healthCheck: () => {
+            providerCalls += 1;
+            return { status: "healthy", checkedAt: "2027-01-01T00:00:00.000Z" };
+          },
+          async listModels() {
+            providerCalls += 1;
+            return [model("acme", "chat-large")];
+          },
+          async invoke(): Promise<ProviderResponse> {
+            providerCalls += 1;
+            return { content: "ok", finishReason: "stop" };
+          },
+          async *stream(): AsyncIterable<ProviderStreamEvent> {
+            providerCalls += 1;
+            yield { type: "done", response: { content: "ok", finishReason: "stop" } };
+          },
+          async dispose() {
+            disposeEntered = true;
+            await pendingDispose.promise;
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("acme");
+    await runtime.refreshModels("acme");
+    const replacing = runtime.createAdapter("acme");
+    while (!disposeEntered) await Promise.resolve();
+    for (const [method, run] of [
+      ["healthCheck", () => runtime.checkHealth("acme")],
+      ["listModels", () => runtime.refreshModels("acme")],
+      ["invoke", () => runtime.invoke(baseRequest())],
+      ["stream", async () => { for await (const _event of runtime.stream(baseRequest())) void _event; }],
+    ] as const) {
+      await assert.rejects(
+        run,
+        (error: unknown) => {
+          assert.ok(error instanceof ProviderError);
+          assert.equal(error.details?.category, "unavailable");
+          assert.equal(error.details?.method, method);
+          assert.equal(error.retryable, false);
+          return true;
+        },
+        method + " must be rejected while its adapter is being disposed",
+      );
+    }
+    assert.equal(providerCalls, 1, "no provider call happens after disposal started");
+    pendingDispose.resolve();
+    const replacement = await replacing;
+    assert.ok(replacement);
+    const response = await runtime.invoke(baseRequest());
+    assert.equal(response.content, "ok");
+    const events: ProviderStreamEvent[] = [];
+    for await (const event of runtime.stream(baseRequest())) events.push(event);
+    assert.equal(events.length, 1);
+    await runtime.checkHealth("acme");
+    await runtime.disposeAdapter("acme");
+  });
+
+  it("forgets an adapter whose replacement dispose failed instead of leaving it dispatchable", async () => {
+    const cause = new Error("old adapter cannot release");
+    const { runtime, registry } = makeRuntime();
+    let instance = 0;
+    registry.register({
+      providerId: "acme",
+      create() {
+        instance += 1;
+        const current = instance;
+        return {
+          descriptor: descriptor(),
+          async invoke(): Promise<ProviderResponse> {
+            return { content: "ok-" + String(current), finishReason: "stop" };
+          },
+          async listModels() {
+            return [model("acme", "chat-large")];
+          },
+          async dispose() {
+            if (current === 1) throw cause;
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("acme");
+    await runtime.refreshModels("acme");
+    assert.equal(runtime.listModels("acme").length, 1);
+    await assert.rejects(
+      () => runtime.createAdapter("acme"),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "provider-failed");
+        assert.equal(error.details?.method, "dispose");
+        assert.equal(error.cause, cause);
+        return true;
+      },
+    );
+    assert.equal(runtime.hasAdapter("acme"), false, "a failed-dispose adapter must not stay dispatchable");
+    await assert.rejects(
+      () => runtime.invoke(baseRequest()),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "invalid-request");
+        return true;
+      },
+    );
+    assert.deepEqual(runtime.listModels("acme"), []);
+  });
+
   it("rejects a targeted unknown adapter with ProviderError", async () => {
     const { runtime } = makeRuntime();
     await assert.rejects(() => runtime.checkHealth("missing"), isProviderError("invalid-request"));
