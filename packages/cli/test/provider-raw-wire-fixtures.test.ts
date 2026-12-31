@@ -66,7 +66,7 @@ describe("provider raw-wire fixture harness", () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0]?.url, "https://fixture.invalid/v1/chat/completions");
     assert.equal(calls[0]?.init?.method, "POST");
-    assert.equal(calls[0]?.init?.headers instanceof Headers, true);
+    assert.deepEqual(calls[0]?.init?.headers, { "Content-Type": "application/json", Accept: "text/event-stream" });
     assert.deepEqual(events.map((event) => event.type), ["start", "delta", "delta", "done"]);
     assert.deepEqual(
       events.filter((event) => event.type === "delta").map((event) => event.text),
