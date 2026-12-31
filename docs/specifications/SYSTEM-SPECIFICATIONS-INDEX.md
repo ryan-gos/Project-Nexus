@@ -20,12 +20,28 @@ These are target specifications, not claims that every capability is implemented
 | [Cross-Cutting Capabilities](CROSS-CUTTING-CAPABILITIES.md) | Observability, Reliability, Sync, API Gateway, Policy Engine, Release Engineering, Specification, Automation |
 | [UI/UX Detailed Specification](UI-UX-DETAILED-SPECIFICATION.md) | Product shell, conversation, workspace, agents, workflows, memory, providers, cost, extensions, developer, security, accessibility and UX acceptance |
 | [Adapter Architecture Specification](ADAPTER-ARCHITECTURE-SPECIFICATION.md) | Runtime, Provider, MCP, Plugin, Storage, UI and Browser adapters; Browser DOM/Visual/Code/Runtime sub-adapters |
-
 | [UI Component and Interaction Contracts](UI-COMPONENT-AND-INTERACTION-SPECIFICATION.md) | Component-level contracts, props/intents, event reconciliation, keyboard/accessibility and UX states |
 | [Agent and Tool Execution Protocol](AGENT-TOOL-EXECUTION-SPECIFICATION.md) | Agent descriptors, task envelopes, lifecycle, tool invocation, retries, checkpoints and results |
 | [Provider Registry, Routing and Cost](PROVIDER-REGISTRY-ROUTING-AND-COST-SPECIFICATION.md) | Provider/model registry, capability matching, routing, fallback, circuit breakers, streaming and budgets |
 | [Memory Data Model and Retrieval](MEMORY-DATA-MODEL-AND-RETRIEVAL-SPECIFICATION.md) | Canonical memory records, graph relations, write/retrieval pipelines, conflicts, deletion and privacy |
 | [NACG and School Node Operations](NACG-AND-SCHOOL-NODE-OPERATIONS-SPECIFICATION.md) | Contribution lifecycle, independent review, CI/merge gates, remote maintenance node and security |
+| [API and Internal Contracts](API-AND-INTERNAL-CONTRACT-SPECIFICATION.md) | API inventory, request/response envelopes, errors, authorization, idempotency, streaming and compatibility |
+| [Event Model and Message Bus](EVENT-MODEL-AND-MESSAGE-BUS-SPECIFICATION.md) | Event envelope, domain catalogue, delivery, ordering, replay, schema evolution and recovery |
+| [Persistence, Database and Migration](PERSISTENCE-DATABASE-AND-MIGRATION-SPECIFICATION.md) | Logical entity inventory, ownership, transactions, migrations, backup, restore and retention |
+| [Test Strategy and Release Acceptance](TEST-STRATEGY-AND-RELEASE-ACCEPTANCE-SPECIFICATION.md) | Test pyramid, evidence, traceability, security gates, platform matrix and release criteria |
+| [Deployment Topology and Operations](DEPLOYMENT-TOPOLOGY-AND-OPERATIONS-SPECIFICATION.md) | Node roles, trust zones, control/execution planes, upgrades, recovery and runbooks |
+| [Workflow Engine and Scheduling](WORKFLOW-ENGINE-AND-SCHEDULING-SPECIFICATION.md) | Workflow schema, validation, execution, scheduling, retries, compensation and observability |
+| [Knowledge Ingestion Pipeline](KNOWLEDGE-INGESTION-PIPELINE-SPECIFICATION.md) | Source classes, extraction, chunking, indexing, incremental updates, security and quality |
+| [Security Threat Model and Policy](SECURITY-THREAT-MODEL-AND-POLICY-SPECIFICATION.md) | Assets, trust boundaries, threat classes, policy decisions, least privilege and incident response |
+| [Sync and Conflict Resolution](SYNC-AND-CONFLICT-RESOLUTION-SPECIFICATION.md) | Entity sync classes, versioning, merge policies, tombstones, offline queues and reconnect |
+| [Observability and Reliability](OBSERVABILITY-AND-RELIABILITY-SLO-SPECIFICATION.md) | Logs/metrics/traces, correlation, SLO framework, alerts, resilience and recovery objectives |
+| [Extension Lifecycle and Trust](EXTENSION-LIFECYCLE-AND-TRUST-SPECIFICATION.md) | Manifest, install/enable/update/revoke lifecycle, permissions, isolation and rollback |
+| [Developer and Git Workspace](DEVELOPER-GIT-WORKSPACE-SPECIFICATION.md) | Worktrees, change provenance, parallel conflict handling, CI evidence, PR lifecycle and cleanup |
+| [Shader System and Rendering](SHADER-SYSTEM-AND-RENDERING-SPECIFICATION.md) | Backend capabilities, compilation lifecycle, resource safety, visual correctness and fallback |
+| [Orchestrator and Session Manager](ORCHESTRATOR-AND-SESSION-MANAGER-SPECIFICATION.md) | Task DAG, decomposition, scheduling, session lifecycle, inter-agent messaging and recovery |
+| [Intelligence and Multimodal Context](INTELLIGENCE-CONTEXT-AND-MULTIMODAL-SPECIFICATION.md) | Context assembly, budgeting, trust labels, multimodal handling, voice, image and video |
+| [Nexus Lab Experimentation](NEXUS-LAB-EXPERIMENTATION-SPECIFICATION.md) | Experiment lifecycle, reproducibility, evaluation, isolation, budgets and promotion gates |
+| [Unified Command and Automation](UNIFIED-COMMAND-AUTOMATION-SPECIFICATION.md) | Command descriptors, discovery, triggers, automation lifecycle, approvals and loop prevention |
 
 ## Coverage checklist
 
