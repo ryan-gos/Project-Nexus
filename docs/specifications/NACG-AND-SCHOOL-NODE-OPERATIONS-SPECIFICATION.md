@@ -1,7 +1,7 @@
 # Project Nexus — NACG and School Node Operational Specification
 
 > Detailed operational profile composed from existing systems. Neither NACG nor School Node is a new top-level system.
-> Default authority: human-controlled merge; automation must respect GitHub branch protection.
+> Merge authority: eligible low-risk PRs may auto-merge only after every configured gate passes; high-risk, security-sensitive or ambiguous cases require human control.
 
 ## 1. Scope
 
@@ -40,7 +40,7 @@ Required checks must match exact current head SHA and authoritative branch-prote
 - scope/risk policy satisfied;
 - mergeability and permissions verified immediately before action.
 
-Initial deployment remains human-merge by default. Future low-risk auto-merge requires explicit user authorization, tested GitHub permission semantics and auditable policy. Never force-push, disable checks or bypass branch protection.
+After all configured gates pass, ordinary low-risk PRs are eligible for automatic merge under the approved NACG policy. Cross-system, database, Provider Runtime, Orchestrator-core, security-sensitive or ambiguous changes require the stricter independent-review and human-approval path. Automation must respect authoritative branch protection and permissions; it must never force-push, disable checks or bypass repository rules. Rollout may be staged, but a temporary human-merge rollout phase must not silently redefine the long-term low-risk policy.
 
 ## 7. Post-merge
 

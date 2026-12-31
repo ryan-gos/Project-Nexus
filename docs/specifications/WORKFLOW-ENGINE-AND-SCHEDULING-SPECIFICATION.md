@@ -12,9 +12,9 @@ Validate schema compatibility, missing inputs, unreachable nodes, cycles, unsupp
 
 ## 3. Execution model
 
-A run binds immutable workflow version, validated input, actor, scope, policy version, budget reservation and correlation IDs. Node states: PENDING, READY, RUNNING, WAITING_APPROVAL, RETRY_WAIT, SUCCEEDED, FAILED, SKIPPED, CANCELLED and UNKNOWN. Run states: QUEUED, RUNNING, WAITING, PAUSED, SUCCEEDED, FAILED, CANCELLED and TIMED_OUT.
+A run binds immutable workflow version, validated input, actor, scope, policy version, budget reservation and correlation IDs. Node states: PENDING, READY, RUNNING, WAITING_APPROVAL, RETRY_WAIT, SUCCEEDED, FAILED, SKIPPED, CANCELLED and UNKNOWN. Run states: QUEUED, RUNNING, WAITING, PAUSED, NEEDS_ATTENTION, HUMAN_REQUIRED, SUCCEEDED, FAILED, CANCELLED and TIMED_OUT.
 
-State changes are durable and versioned. Scheduler dispatches only nodes whose dependencies and policy prerequisites are satisfied. Independent nodes may run concurrently within configured limits.
+State changes are durable and versioned. Scheduler dispatches only nodes whose dependencies and policy prerequisites are satisfied. Independent nodes may run concurrently within configured limits. NEEDS_ATTENTION and HUMAN_REQUIRED are intervention states, not successful terminal states; they remain unresolved until an authorized operator resolves or cancels the run.
 
 ## 4. Scheduling and fairness
 
@@ -30,7 +30,7 @@ Pause prevents new nodes from starting and asks active nodes to stop at safe bou
 
 ## 7. Compensation and sagas
 
-For multi-step external effects, define optional compensating actions with explicit semantics and authorization. Compensation is not guaranteed rollback; it is a new side effect and must be audited. A failed compensation moves the run to NEEDS_ATTENTION/HUMAN_REQUIRED.
+For multi-step external effects, define optional compensating actions with explicit semantics and authorization. Compensation is not guaranteed rollback; it is a new side effect and must be audited. A failed compensation moves the run to NEEDS_ATTENTION; if policy or risk requires human intervention, it moves to HUMAN_REQUIRED.
 
 ## 8. Data and secret flow
 
