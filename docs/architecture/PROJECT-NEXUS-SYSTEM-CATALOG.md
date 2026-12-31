@@ -1,8 +1,8 @@
 # Project Nexus — Complete System & Capability Catalog
 
-> Document class: Canonical living system catalog  
-> Status: Approved architecture/product target with evidence-based implementation snapshot  
-> Review date: 2026-12-31  
+> Document class: Canonical living system catalog
+> Status: Approved architecture/product target with evidence-based implementation snapshot
+> Review date: 2026-12-31
 > Scope: All 18 core systems, 8 cross-cutting capabilities, adapters, workflows, product experiences, deployment profiles and engineering constraints.
 
 ## 0. Authority, scope and reading rules
