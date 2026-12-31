@@ -1558,7 +1558,7 @@ export class ProviderRuntime {
     this.diagnostics.record({
       severity: "error",
       code: error.code,
-      message: error.message,
+      message: "Provider " + method + " failed",
       moduleId: "nexus.provider-runtime",
       context: { providerId, modelId, method, category: error.details?.category },
       error: serializeSafeProviderError(error, method),
