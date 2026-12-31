@@ -12,7 +12,7 @@ These are **future proposed waves**, not the historical delivered `docs/wave-01`
 - **Adapters:** Provider Adapter, Storage Adapter.
 - **Prerequisites:** Accepted ADR-001…ADR-038 baseline; monorepo contracts-first rules; `OPEN-PROVIDER-SCHEMA` and `OPEN-IDENTITY` open but non-blocking for registry scaffolding.
 - **Concrete tasks:**
-  1. Canonical schema and capability vocabulary in `@nexus/contracts` for models/providers.
+  1. Characterize at least two real provider protocol families using `docs/planning/PROVIDER-PROTOCOL-VALIDATION-MATRIX.md`; keep raw wire fixtures separate from normalized Provider fixtures. Only then propose canonical schema/capability changes in `@nexus/contracts`.
   2. Nexus-owned Provider Registry with status tracking (HEALTHY, DEGRADED, QUARANTINED, etc.) and timestamped health probes.
   3. Routing decision engine: hard-constraint filtering, cost/latency estimation, atomic budget reservation (`Efficiency`).
   4. Bounded classified retry, exponential backoff with jitter; circuit breaker (CLOSED, OPEN, HALF_OPEN) with health recovery.
