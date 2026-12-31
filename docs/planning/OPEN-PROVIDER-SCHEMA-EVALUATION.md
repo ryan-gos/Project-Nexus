@@ -1,7 +1,7 @@
 # OPEN-PROVIDER-SCHEMA — canonical contract evaluation
 
 - **Status:** Evaluation draft; no architecture decision accepted.
-- **Baseline:** `provider@1.1.0` at main commit `f9437c0d781a7cc504ac7356ee98247ec381341c`.
+- **Baseline:** `provider@1.1.0` at main commit `da25396efd6b2260480736fb3d810b7e1e71c168`.
 - **Owners:** Provider Independence (contract/runtime), Intelligence (modality semantics), Efficiency (usage attribution).
 - **Decision key:** `OPEN-PROVIDER-SCHEMA` in `ADR-REGISTER.md`.
 - **Scope:** Provider Adapter request, response, stream-event, capability and failure contracts.
@@ -131,7 +131,13 @@ Before accepting the ADR, evaluate at least two real provider protocol families 
 10. Error message/cause/details redaction in logs, Diagnostics and shared events while preserving the direct caller's error.
 11. Contract graph direction: provider contract imports shared primitives only; no Agent/Session/vendor SDK dependency.
 
-## 7. Decision still required
+## 7. Protocol evidence update
+
+The repository now has a protocol-level comparison of OpenAI Chat Completions and Anthropic Messages in [`PROVIDER-PROTOCOL-VALIDATION-MATRIX.md`](./PROVIDER-PROTOCOL-VALIDATION-MATRIX.md). It distinguishes official specification review from raw-wire fixtures, adapter conformance and live integration. Only OpenAI Chat Completions has a repository adapter at the current baseline; Anthropic Messages is a documented comparison target, not implemented support. OpenAI Responses is tracked as a separate future protocol surface.
+
+This evidence reinforces the need to preserve protocol-specific framing and content semantics at adapter boundaries. It does not select Option C or close this decision.
+
+## 8. Decision still required
 
 This evaluation recommends Option C as the direction to validate, not as an accepted decision. The following details remain open until evidence is collected:
 
