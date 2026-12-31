@@ -15,6 +15,7 @@ import {
   type ProviderContext,
   type ProviderDescriptor,
   type ProviderFactory,
+  type ProviderHealth,
   type ProviderRequest,
   type ProviderResponse,
   type ProviderStreamEvent,
@@ -176,6 +177,57 @@ function isProviderError(category: string): (error: unknown) => boolean {
     return true;
   };
 }
+
+describe("ProviderRuntime health checks", () => {
+  it("returns undefined for an adapter without healthCheck", async () => {
+    const { runtime, registry } = makeRuntime();
+    registry.register({ providerId: "plain", create: () => ({ descriptor: descriptor({ id: "plain" }) }) });
+    await runtime.createAdapter("plain");
+    const result = await runtime.checkHealth("plain");
+    assert.equal(result.get("plain"), undefined);
+  });
+
+  it("preserves rejected probe cause and rejects malformed timestamps", async () => {
+    const { runtime, registry } = makeRuntime();
+    const cause = new Error("private secret");
+    registry.register({ providerId: "broken", create: () => ({ descriptor: descriptor({ id: "broken" }), healthCheck: () => Promise.reject(cause) }) });
+    registry.register({ providerId: "malformed", create: () => ({ descriptor: descriptor({ id: "malformed" }), healthCheck: () => ({ status: "healthy", checkedAt: "not-a-date" } as ProviderHealth) }) });
+    await runtime.createAdapter("broken");
+    await runtime.createAdapter("malformed");
+    await assert.rejects(() => runtime.checkHealth("broken"), (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.cause, cause);
+      assert.equal(error.details?.method, "healthCheck");
+      assert.equal(error.message.includes("private secret"), false);
+      return true;
+    });
+    await assert.rejects(() => runtime.checkHealth("malformed"), (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.details?.method, "healthCheck");
+      return true;
+    });
+  });
+
+  it("waits for an in-flight health probe before disposing its adapter", async () => {
+    const { runtime, registry } = makeRuntime();
+    const pending = deferred<ProviderHealth>();
+    let disposed = false;
+    registry.register({ providerId: "acme", create: () => ({ descriptor: descriptor(), healthCheck: () => pending.promise, dispose: () => { disposed = true; } }) });
+    await runtime.createAdapter("acme");
+    const probing = runtime.checkHealth("acme");
+    const disposing = runtime.disposeAdapter("acme");
+    await Promise.resolve();
+    assert.equal(disposed, false);
+    pending.resolve({ status: "healthy", checkedAt: "2027-01-01T00:00:00.000Z" });
+    await Promise.all([probing, disposing]);
+    assert.equal(disposed, true);
+  });
+
+  it("rejects a targeted unknown adapter with ProviderError", async () => {
+    const { runtime } = makeRuntime();
+    await assert.rejects(() => runtime.checkHealth("missing"), isProviderError("invalid-request"));
+  });
+});
 
 describe("ProviderRuntime model catalog", () => {
   it("refreshes, validates, dedupes and caches models from adapter.listModels", async () => {

@@ -16,6 +16,7 @@ import {
   type ProviderAdapter,
   type ProviderErrorCategory,
   type ProviderEventType,
+  type ProviderHealth,
   type ProviderInvokeOptions,
   type ProviderRequest,
   type ProviderRequestCompletedEventPayload,
@@ -723,6 +724,65 @@ export class ProviderRuntime {
    */
   attachEvents(events: EventPublisher | undefined): void {
     this.events = events;
+  }
+
+  /**
+   * Probes created adapters on demand. Providers without healthCheck() are
+   * returned as undefined (unsupported). The hook has no signal or timeout;
+   * a non-settling hook therefore keeps this call pending.
+   */
+  async checkHealth(providerId?: string): Promise<ReadonlyMap<string, ProviderHealth | undefined>> {
+    if (this.lifecycleState !== "open") throw this.runtimeClosedError(providerId ?? "", "healthCheck");
+    const targets = providerId === undefined ? [...this.adapters.entries()] : [[providerId, this.adapters.get(providerId)] as const];
+    const results = new Map<string, ProviderHealth | undefined>();
+    for (const [id, adapter] of targets) {
+      if (adapter === undefined) {
+        throw new ProviderError(
+          'Provider "' + id + '" has no created adapter; call createAdapter("' + id + '") before checkHealth()',
+          { retryable: false, details: { category: "invalid-request", providerId: id, method: "healthCheck" } },
+        );
+      }
+      const releaseRequest = this.acquireRequest(adapter);
+      try {
+        if (typeof adapter.healthCheck !== "function") {
+          results.set(id, undefined);
+          continue;
+        }
+        let health: unknown;
+        try {
+          health = await adapter.healthCheck();
+        } catch (error) {
+          const failure = new ProviderError('Provider "' + id + '" healthCheck failed', {
+            cause: error,
+            retryable: false,
+            details: { category: "provider-failed", providerId: id, method: "healthCheck" },
+          });
+          this.captureFailure(id, undefined, "healthCheck", failure);
+          throw failure;
+        }
+        const valid = isRecord(health)
+          && (health.status === "healthy" || health.status === "degraded" || health.status === "unavailable")
+          && typeof health.checkedAt === "string" && Number.isFinite(Date.parse(health.checkedAt))
+          && (health.message === undefined || typeof health.message === "string");
+        if (!valid) {
+          const failure = new ProviderError('Provider "' + id + '" healthCheck returned an invalid result', {
+            retryable: false,
+            details: { category: "provider-failed", providerId: id, method: "healthCheck" },
+          });
+          this.captureFailure(id, undefined, "healthCheck", failure);
+          throw failure;
+        }
+        const record = health as Record<string, unknown>;
+        results.set(id, {
+          status: record.status as ProviderHealth["status"],
+          checkedAt: record.checkedAt as string,
+          ...(record.message === undefined ? {} : { message: record.message as string }),
+        });
+      } finally {
+        releaseRequest();
+      }
+    }
+    return results;
   }
 
   // ----- Model catalog / discovery -----
