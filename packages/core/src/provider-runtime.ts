@@ -26,6 +26,7 @@ import {
   type ProviderRequestStartedEventPayload,
   type ProviderResponse,
   type ProviderStreamEvent,
+  type SerializedNexusError,
 } from "@nexus/contracts";
 
 /** Validation issue reported in `ProviderError.details.issues` for invalid requests. */
@@ -604,6 +605,13 @@ function copyModel(model: ModelMetadata): ModelMetadata {
   return { ...model };
 }
 
+/** Serializes an error for diagnostics without embedding the raw provider cause. */
+function sanitizeDiagnosticError(error: ProviderError): SerializedNexusError {
+  const serialized = error.toJSON();
+  delete serialized.cause;
+  return serialized;
+}
+
 /** Resolved routing target produced by `ProviderRuntime.resolveRoute()` (Wave 02-E). */
 interface ResolvedProviderRoute {
   providerId: string;
@@ -730,6 +738,11 @@ export class ProviderRuntime {
    * Probes created adapters on demand. Providers without healthCheck() are
    * returned as undefined (unsupported). The hook has no signal or timeout;
    * a non-settling hook therefore keeps this call pending.
+   *
+   * Without a providerId this sweeps the created adapters sequentially and
+   * fails fast: the first thrown or malformed result aborts the sweep and is
+   * propagated (results gathered so far are discarded). An adapter disposed
+   * after the sweep starts is skipped and omitted from the returned map.
    */
   async checkHealth(providerId?: string): Promise<ReadonlyMap<string, ProviderHealth | undefined>> {
     if (this.lifecycleState !== "open") throw this.runtimeClosedError(providerId ?? "", "healthCheck");
@@ -742,6 +755,7 @@ export class ProviderRuntime {
           { retryable: false, details: { category: "invalid-request", providerId: id, method: "healthCheck" } },
         );
       }
+      if (this.adapters.get(id) !== adapter) continue;
       const releaseRequest = this.acquireRequest(adapter);
       try {
         if (typeof adapter.healthCheck !== "function") {
@@ -1512,7 +1526,7 @@ export class ProviderRuntime {
       message: error.message,
       moduleId: "nexus.provider-runtime",
       context: { providerId, modelId, method, category: error.details?.category },
-      error: error.toJSON(),
+      error: sanitizeDiagnosticError(error),
     });
   }
 }

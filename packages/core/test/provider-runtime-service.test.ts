@@ -187,9 +187,11 @@ describe("ProviderRuntime health checks", () => {
     assert.equal(result.get("plain"), undefined);
   });
 
-  it("preserves rejected probe cause and rejects malformed timestamps", async () => {
-    const { runtime, registry } = makeRuntime();
-    const cause = new Error("private secret");
+  it("preserves rejected probe cause, sanitizes diagnostics, and rejects malformed timestamps", async () => {
+    const diagnostics = new RecordingDiagnostics();
+    const { runtime, registry } = makeRuntime({ diagnostics });
+    const secret = "UNIQUE_PROVIDER_SECRET_6f14b";
+    const cause = new Error("provider failed with " + secret);
     registry.register({ providerId: "broken", create: () => ({ descriptor: descriptor({ id: "broken" }), healthCheck: () => Promise.reject(cause) }) });
     registry.register({ providerId: "malformed", create: () => ({ descriptor: descriptor({ id: "malformed" }), healthCheck: () => ({ status: "healthy", checkedAt: "not-a-date" } as ProviderHealth) }) });
     await runtime.createAdapter("broken");
@@ -197,17 +199,21 @@ describe("ProviderRuntime health checks", () => {
     await assert.rejects(() => runtime.checkHealth("broken"), (error: unknown) => {
       assert.ok(error instanceof ProviderError);
       assert.equal(error.cause, cause);
+      assert.equal(error.details?.category, "provider-failed");
       assert.equal(error.details?.method, "healthCheck");
-      assert.equal(error.message.includes("private secret"), false);
+      assert.equal(error.message.includes(secret), false);
       return true;
     });
+    assert.equal(diagnostics.entries.length, 1);
+    assert.equal(diagnostics.entries[0]?.context?.providerId, "broken");
+    assert.equal(diagnostics.entries[0]?.context?.method, "healthCheck");
+    assert.equal(JSON.stringify(diagnostics.entries).includes(secret), false);
     await assert.rejects(() => runtime.checkHealth("malformed"), (error: unknown) => {
       assert.ok(error instanceof ProviderError);
       assert.equal(error.details?.method, "healthCheck");
       return true;
     });
   });
-
   it("waits for an in-flight health probe before disposing its adapter", async () => {
     const { runtime, registry } = makeRuntime();
     const pending = deferred<ProviderHealth>();
@@ -222,7 +228,27 @@ describe("ProviderRuntime health checks", () => {
     await Promise.all([probing, disposing]);
     assert.equal(disposed, true);
   });
-
+  it("does not probe a later adapter disposed while an earlier batch probe is pending", async () => {
+    const { runtime, registry } = makeRuntime();
+    const pending = deferred<ProviderHealth>();
+    const calls: string[] = [];
+    let disposed = false;
+    registry.register({ providerId: "a", create: () => ({ descriptor: descriptor({ id: "a" }), healthCheck: () => { calls.push("a"); return pending.promise; } }) });
+    registry.register({ providerId: "b", create: () => ({ descriptor: descriptor({ id: "b" }), healthCheck: () => { calls.push("b"); return { status: "healthy", checkedAt: "2027-01-01T00:00:00.000Z" }; }, dispose: () => { disposed = true; } }) });
+    await runtime.createAdapter("a");
+    await runtime.createAdapter("b");
+    const probing = runtime.checkHealth();
+    await Promise.resolve();
+    assert.deepEqual(calls, ["a"]);
+    const disposing = runtime.disposeAdapter("b");
+    await disposing;
+    assert.equal(disposed, true);
+    pending.resolve({ status: "healthy", checkedAt: "2027-01-01T00:00:00.000Z" });
+    const result = await probing;
+    assert.deepEqual(calls, ["a"]);
+    assert.deepEqual([...result.keys()], ["a"]);
+    assert.equal(await runtime.disposeAdapter("a"), true);
+  });
   it("rejects a targeted unknown adapter with ProviderError", async () => {
     const { runtime } = makeRuntime();
     await assert.rejects(() => runtime.checkHealth("missing"), isProviderError("invalid-request"));
