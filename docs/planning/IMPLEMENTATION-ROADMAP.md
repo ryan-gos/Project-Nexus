@@ -136,3 +136,19 @@ Gates: H1 → H2 → H5 sequentially on critical path; parallel tracks gated by 
 
 ---
 *Baseline references at commit c6f6daf; no acceptance claim is made in this document.*
+## 8. Nexus OpenCode Bridge v0.1 — independently deliverable workstream
+
+**Placement:** A scoped implementation workstream inside the existing P01–P07 roadmap, not a new top-level system, cross-cutting capability or adapter family. It composes the existing MCP Adapter and Runtime Adapter boundaries and integrates with Security, Observability and Automation. The first target is authenticated ChatGPT MCP ↔ OpenCode Server communication on the Windows primary PC.
+
+**Initial scope (v0.1):**
+- A local Bridge service communicates with the local OpenCode Server API; OpenCode Server is not directly exposed to the public internet.
+- ChatGPT can create/list or inspect sessions, submit tasks, read messages/results and observe task/session status through the Bridge.
+- A secure HTTPS tunnel provides the external ingress; Bridge authentication, explicit authorization, allowlisted operations and auditable request/result records are mandatory.
+- Track asynchronous OpenCode execution through completion and retrieve the final response; an accepted prompt or queued request is not evidence of task completion.
+- Destructive filesystem operations and Git merge/push actions remain approval-gated; no implicit authority is granted by connectivity.
+
+**Boundaries and sequencing:** v0.1 is a simple authenticated session/task relay, not a multi-session scheduler. Orchestrator integration is a later consumer of the Bridge contracts. The workstream can proceed independently of P01's provider implementation but must satisfy Security/Policy and API transport prerequisites before external access. Do not mark the MCP Adapter family complete merely because this Bridge uses MCP.
+
+**Acceptance evidence:** versioned MCP/Runtime boundary contracts; authentication and authorization tests (including deny-by-default and expired/revoked credentials); operation allowlist and approval tests; tunnel-to-local-only topology verification; audit/redaction tests; async completion/result retrieval tests; failure, timeout, reconnect and duplicate-request tests; Windows deployment/runbook; exact-head CI and independent review. No OpenCode Server public exposure; no secrets in logs.
+
+**Status:** planned workstream only. No Bridge implementation or deployment is claimed by this roadmap entry.
