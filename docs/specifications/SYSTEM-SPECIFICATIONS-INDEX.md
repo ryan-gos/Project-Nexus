@@ -21,6 +21,12 @@ These are target specifications, not claims that every capability is implemented
 | [UI/UX Detailed Specification](UI-UX-DETAILED-SPECIFICATION.md) | Product shell, conversation, workspace, agents, workflows, memory, providers, cost, extensions, developer, security, accessibility and UX acceptance |
 | [Adapter Architecture Specification](ADAPTER-ARCHITECTURE-SPECIFICATION.md) | Runtime, Provider, MCP, Plugin, Storage, UI and Browser adapters; Browser DOM/Visual/Code/Runtime sub-adapters |
 
+| [UI Component and Interaction Contracts](UI-COMPONENT-AND-INTERACTION-SPECIFICATION.md) | Component-level contracts, props/intents, event reconciliation, keyboard/accessibility and UX states |
+| [Agent and Tool Execution Protocol](AGENT-TOOL-EXECUTION-SPECIFICATION.md) | Agent descriptors, task envelopes, lifecycle, tool invocation, retries, checkpoints and results |
+| [Provider Registry, Routing and Cost](PROVIDER-REGISTRY-ROUTING-AND-COST-SPECIFICATION.md) | Provider/model registry, capability matching, routing, fallback, circuit breakers, streaming and budgets |
+| [Memory Data Model and Retrieval](MEMORY-DATA-MODEL-AND-RETRIEVAL-SPECIFICATION.md) | Canonical memory records, graph relations, write/retrieval pipelines, conflicts, deletion and privacy |
+| [NACG and School Node Operations](NACG-AND-SCHOOL-NODE-OPERATIONS-SPECIFICATION.md) | Contribution lifecycle, independent review, CI/merge gates, remote maintenance node and security |
+
 ## Coverage checklist
 
 ### 18 core systems
