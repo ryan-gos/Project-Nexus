@@ -73,7 +73,7 @@ Security / Policy + Observability + Automation
 
 | Gate | Required before |
 | --- | --- |
-| Bridge-specific MCP transport/auth contract (planned; MCP family SPEC_ONLY) and Runtime Adapter interface contract (family PARTIAL) | Bridge implementation |
+| Bridge-specific MCP transport/auth contract (planned; MCP Adapter SPEC_ONLY) and OpenCode Server integration contract built on the existing Runtime Adapter foundation (PARTIAL) | Bridge implementation |
 | Bridge identity, deny-by-default authorization, operation allowlist, revocation and audit | Any external ingress |
 | HTTPS tunnel boundary and local-only OpenCode Server binding | Remote ChatGPT access |
 | Async completion tracking and final-result retrieval | Claiming a task completed |
