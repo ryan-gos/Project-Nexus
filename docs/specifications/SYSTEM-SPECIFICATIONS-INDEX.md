@@ -18,6 +18,8 @@ These are target specifications, not claims that every capability is implemented
 | [Platform and Engineering Systems](PLATFORM-AND-ENGINEERING-SYSTEMS.md) | Extensions, Developer, Git, Monitor, Efficiency, Shader, Security |
 | [Knowledge, Experimentation and Orchestration](KNOWLEDGE-ORCHESTRATION-SYSTEMS.md) | Knowledge Ingestion, Nexus Lab, Orchestrator, Session Manager |
 | [Cross-Cutting Capabilities](CROSS-CUTTING-CAPABILITIES.md) | Observability, Reliability, Sync, API Gateway, Policy Engine, Release Engineering, Specification, Automation |
+| [UI/UX Detailed Specification](UI-UX-DETAILED-SPECIFICATION.md) | Product shell, conversation, workspace, agents, workflows, memory, providers, cost, extensions, developer, security, accessibility and UX acceptance |
+| [Adapter Architecture Specification](ADAPTER-ARCHITECTURE-SPECIFICATION.md) | Runtime, Provider, MCP, Plugin, Storage, UI and Browser adapters; Browser DOM/Visual/Code/Runtime sub-adapters |
 
 ## Coverage checklist
 
