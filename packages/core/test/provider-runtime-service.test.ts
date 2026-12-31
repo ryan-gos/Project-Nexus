@@ -1106,7 +1106,10 @@ describe("ProviderRuntime invocation", () => {
         return {
           descriptor: descriptor(),
           async invoke(): Promise<ProviderResponse> {
-            throw new Error("upstream response included " + secret);
+            throw new ProviderError("upstream response included " + secret, {
+              cause: new Error(secret),
+              details: { category: "provider-failed", token: secret },
+            });
           },
         };
       },
