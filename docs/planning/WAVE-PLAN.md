@@ -156,3 +156,15 @@ These are **future proposed waves**, not the historical delivered `docs/wave-01`
 - **Deliverables:** One staged long-tail capability at a time, each with its own test bundle and doc sync.
 - **Risks/rollback:** Risk of overloading a single wave; rollback per sub-capability via feature flag and quarantine/disable. Shader must never gate core correctness.
 - **Doc sync:** Update traceability matrix per sub-capability; record open decision keys as ADRs when resolved.
+## Cross-wave workstream — Nexus OpenCode Bridge v0.1
+
+This is an independently deliverable implementation workstream within the existing P01–P07 plan, not P08 and not a new system or adapter family.
+
+- **Placement:** P04 Security/Policy + API/UX independent branch, using the existing MCP Adapter and Runtime Adapter. Integrates with Security, Observability and Automation; later consumed by P02 Orchestrator.
+- **Initial deployment:** Windows primary PC, Bridge co-located with OpenCode Server. Bridge calls the local OpenCode Server API. ChatGPT ingress uses a secure HTTPS tunnel; never expose OpenCode Server directly to the public internet.
+- **Scope:** authenticated session create/list/inspect; task submission; message/result retrieval; session/task status tracking; asynchronous completion tracking. v0.1 is a simple relay, not multi-session orchestration.
+- **Security gates:** independent Bridge authentication; deny-by-default operation allowlist; scoped authorization; audit logging with secret redaction; explicit approval for destructive filesystem operations and Git merge/push; credential revocation/expiry handling.
+- **Tests:** MCP/Runtime contract and compatibility tests; auth/deny/revocation; operation allowlist and approval; local-only upstream reachability; tunnel boundary; audit/redaction; async completion and final-result retrieval; timeout/reconnect/duplicate request handling.
+- **Acceptance:** no public OpenCode Server exposure; only authorized Bridge operations succeed; queued prompt is never reported as completed; final OpenCode response and terminal status are retrievable; Windows runbook and exact-head CI evidence exist; independent review passes.
+- **Dependencies:** MCP transport/auth contract and Runtime Adapter interface; Security/Policy decision and audit boundary; API transport/tunnel decision. P01 Provider Independence is not a prerequisite. P02 Orchestrator integration is deferred until the Bridge v0.1 contract is stable.
+- **Doc sync:** update this workstream, dependency map, implementation roadmap and adapter matrix together; report implementation status only against merged code and CI evidence.
