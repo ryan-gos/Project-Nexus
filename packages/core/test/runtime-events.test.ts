@@ -211,7 +211,7 @@ describe("ProviderRuntime domain events", () => {
     const serialized = failed.error as Record<string, unknown>;
     assert.equal(serialized.name, "ProviderError");
     assert.equal(serialized.code, "NEXUS_PROVIDER");
-    assert.match(String(serialized.message), /boom/);
+    assert.equal(serialized.message, "Provider invoke failed");
     assert.equal(publisher.events[1]?.options?.correlationId, "corr-fail");
   });
 

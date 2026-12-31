@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   CONTRACT_VERSION,
   ProviderError,
+  ProviderEventTypes,
   type DiagnosticEntryInput,
   type DiagnosticRecord,
   type DiagnosticSink,
@@ -1085,6 +1086,54 @@ describe("ProviderRuntime invocation", () => {
       },
     );
     assert.equal((await runtime.invoke(baseRequest("acme", "chat-small"))).content, "small ok");
+  });
+
+  it("redacts provider exception text and causes from logs, diagnostics and failure events", async () => {
+    const secret = "UNIQUE_PROVIDER_FAILURE_SECRET_92c71";
+    const logger = new RecordingLogger();
+    const diagnostics = new RecordingDiagnostics();
+    const emitted: Array<{ type: string; payload: unknown }> = [];
+    const events = {
+      async emit<T>(type: string, payload: T) {
+        emitted.push({ type, payload });
+        return {} as never;
+      },
+    };
+    const { runtime, registry } = makeRuntime({ logger, diagnostics, events });
+    registry.register({
+      providerId: "acme",
+      create() {
+        return {
+          descriptor: descriptor(),
+          async invoke(): Promise<ProviderResponse> {
+            throw new ProviderError("upstream response included " + secret, {
+              cause: new Error(secret),
+              details: { category: "provider-failed", token: secret },
+            });
+          },
+        };
+      },
+    });
+    await runtime.createAdapter("acme");
+
+    await assert.rejects(
+      () => runtime.invoke(baseRequest()),
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.match(error.message, new RegExp(secret));
+        assert.ok(error.cause instanceof Error);
+        return true;
+      },
+    );
+
+    const failed = emitted.find((event) => event.type === ProviderEventTypes.RequestFailed);
+    assert.ok(failed, "request.failed event must be emitted");
+    const telemetry = JSON.stringify({ emitted, diagnostics: diagnostics.entries, logs: logger.calls });
+    assert.equal(telemetry.includes(secret), false, "provider exception data must not enter telemetry");
+    const payload = failed.payload as { error?: { message?: string; cause?: unknown; details?: unknown } };
+    assert.equal(payload.error?.message, "Provider invoke failed");
+    assert.equal(payload.error?.cause, undefined);
+    assert.deepEqual(payload.error?.details, { category: "provider-failed" });
   });
 
   it("maps adapter failures, timeout and cancellation and captures diagnostics", async () => {

@@ -605,10 +605,21 @@ function copyModel(model: ModelMetadata): ModelMetadata {
   return { ...model };
 }
 
-/** Serializes an error for diagnostics without embedding the raw provider cause. */
-function sanitizeDiagnosticError(error: ProviderError): SerializedNexusError {
-  const serialized = error.toJSON();
-  delete serialized.cause;
+/**
+ * Projects provider failures into a telemetry-safe summary.
+ * Provider messages, details, causes and stacks may contain credentials or response data.
+ * The original ProviderError is still returned to the caller; only logs, diagnostics and
+ * events use this reduced representation.
+ */
+function serializeSafeProviderError(error: ProviderError, method: string): SerializedNexusError {
+  const serialized: SerializedNexusError = {
+    name: "ProviderError",
+    code: error.code,
+    message: "Provider " + method + " failed",
+    retryable: error.retryable,
+  };
+  const category = error.details?.category;
+  if (isProviderErrorCategory(category)) serialized.details = { category };
   return serialized;
 }
 
@@ -1461,7 +1472,7 @@ export class ProviderRuntime {
       ...base,
       durationMs,
       outcome: "error",
-      error: failure.toJSON(),
+      error: serializeSafeProviderError(failure, base.method),
     };
     if (isProviderErrorCategory(category)) payload.category = category;
     await this.emitRequestEvent(ProviderEventTypes.RequestFailed, payload, correlationId);
@@ -1539,17 +1550,22 @@ export class ProviderRuntime {
     this.logger.warn("provider " + method + " failed", {
       providerId,
       modelId,
-      category: error.details?.category,
-      error: error.message,
+      category: isProviderErrorCategory(error.details?.category) ? error.details?.category : undefined,
+      error: "Provider " + method + " failed",
     });
     if (this.diagnostics === undefined) return;
     this.diagnostics.record({
       severity: "error",
       code: error.code,
-      message: error.message,
+      message: "Provider " + method + " failed",
       moduleId: "nexus.provider-runtime",
-      context: { providerId, modelId, method, category: error.details?.category },
-      error: sanitizeDiagnosticError(error),
+      context: {
+        providerId,
+        modelId,
+        method,
+        ...(isProviderErrorCategory(error.details?.category) ? { category: error.details.category } : {}),
+      },
+      error: serializeSafeProviderError(error, method),
     });
   }
 }

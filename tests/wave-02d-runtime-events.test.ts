@@ -220,7 +220,7 @@ describe("Wave 02-D D2 QA: ProviderRuntime domain events", () => {
     const serialized = failed.error as Record<string, unknown>;
     assert.equal(serialized.name, "ProviderError");
     assert.equal(serialized.code, ErrorCodes.PROVIDER);
-    assert.match(String(serialized.message), /adapter boom/);
+    assert.equal(serialized.message, "Provider invoke failed");
     assert.equal(typeof serialized.retryable, "boolean");
   });
 
