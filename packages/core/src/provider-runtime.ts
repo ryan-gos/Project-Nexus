@@ -613,14 +613,13 @@ function copyModel(model: ModelMetadata): ModelMetadata {
  */
 function serializeSafeProviderError(error: ProviderError, method: string): SerializedNexusError {
   const serialized: SerializedNexusError = {
-    name: error.name,
+    name: "ProviderError",
     code: error.code,
     message: "Provider " + method + " failed",
     retryable: error.retryable,
   };
   const category = error.details?.category;
-  if (typeof category === "string") serialized.details = { category };
-  if (error.moduleId !== undefined) serialized.moduleId = error.moduleId;
+  if (isProviderErrorCategory(category)) serialized.details = { category };
   return serialized;
 }
 
@@ -1551,7 +1550,7 @@ export class ProviderRuntime {
     this.logger.warn("provider " + method + " failed", {
       providerId,
       modelId,
-      category: error.details?.category,
+      category: isProviderErrorCategory(error.details?.category) ? error.details?.category : undefined,
       error: "Provider " + method + " failed",
     });
     if (this.diagnostics === undefined) return;
@@ -1560,7 +1559,12 @@ export class ProviderRuntime {
       code: error.code,
       message: "Provider " + method + " failed",
       moduleId: "nexus.provider-runtime",
-      context: { providerId, modelId, method, category: error.details?.category },
+      context: {
+        providerId,
+        modelId,
+        method,
+        ...(isProviderErrorCategory(error.details?.category) ? { category: error.details.category } : {}),
+      },
       error: serializeSafeProviderError(error, method),
     });
   }
