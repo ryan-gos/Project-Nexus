@@ -65,7 +65,7 @@ Nexus OpenCode Bridge (auth + allowlist + audit + approval gates)
        |
  async status + final messages/results back through Bridge
 
-Existing MCP Adapter + Runtime Adapter boundaries
+Planned MCP Adapter boundary (SPEC_ONLY) + Runtime Adapter boundary (PARTIAL)
 Security / Policy + Observability + Automation
        |
        +---- later consumer: P02 Orchestrator (after v0.1 contract stabilizes)
@@ -73,7 +73,7 @@ Security / Policy + Observability + Automation
 
 | Gate | Required before |
 | --- | --- |
-| MCP transport and Runtime Adapter contracts | Bridge implementation |
+| Bridge-specific MCP transport/auth contract (planned; MCP family SPEC_ONLY) and Runtime Adapter interface contract (family PARTIAL) | Bridge implementation |
 | Bridge identity, deny-by-default authorization, operation allowlist, revocation and audit | Any external ingress |
 | HTTPS tunnel boundary and local-only OpenCode Server binding | Remote ChatGPT access |
 | Async completion tracking and final-result retrieval | Claiming a task completed |

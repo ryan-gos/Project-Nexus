@@ -138,7 +138,7 @@ Gates: H1 → H2 → H5 sequentially on critical path; parallel tracks gated by 
 *Baseline references at commit c6f6daf; no acceptance claim is made in this document.*
 ## 8. Nexus OpenCode Bridge v0.1 — independently deliverable workstream
 
-**Placement:** A scoped implementation workstream inside the existing P01–P07 roadmap, not a new top-level system, cross-cutting capability or adapter family. It composes the existing MCP Adapter and Runtime Adapter boundaries and integrates with Security, Observability and Automation. The first target is authenticated ChatGPT MCP ↔ OpenCode Server communication on the Windows primary PC.
+**Placement:** Scoped implementation workstream inside the existing P01–P07 roadmap, not a new top-level system, cross-cutting capability, or adapter family. The Bridge is planned to use the MCP Adapter boundary (SPEC_ONLY) and Runtime Adapter boundary (PARTIAL), integrating Security, Observability and Automation. The first target is authenticated ChatGPT MCP-to-OpenCode Server communication on a Windows primary PC.
 
 **Initial scope (v0.1):**
 - A local Bridge service communicates with the local OpenCode Server API; OpenCode Server is not directly exposed to the public internet.
