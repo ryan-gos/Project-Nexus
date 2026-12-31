@@ -16,6 +16,7 @@ import {
   type ProviderAdapter,
   type ProviderErrorCategory,
   type ProviderEventType,
+  type ProviderHealth,
   type ProviderInvokeOptions,
   type ProviderRequest,
   type ProviderRequestCompletedEventPayload,
@@ -25,6 +26,7 @@ import {
   type ProviderRequestStartedEventPayload,
   type ProviderResponse,
   type ProviderStreamEvent,
+  type SerializedNexusError,
 } from "@nexus/contracts";
 
 /** Validation issue reported in `ProviderError.details.issues` for invalid requests. */
@@ -603,6 +605,13 @@ function copyModel(model: ModelMetadata): ModelMetadata {
   return { ...model };
 }
 
+/** Serializes an error for diagnostics without embedding the raw provider cause. */
+function sanitizeDiagnosticError(error: ProviderError): SerializedNexusError {
+  const serialized = error.toJSON();
+  delete serialized.cause;
+  return serialized;
+}
+
 /** Resolved routing target produced by `ProviderRuntime.resolveRoute()` (Wave 02-E). */
 interface ResolvedProviderRoute {
   providerId: string;
@@ -686,6 +695,8 @@ export class ProviderRuntime {
   private readonly activeRequests = new Map<ProviderAdapter, number>();
   private readonly adapterIdleWaiters = new Map<ProviderAdapter, Set<() => void>>();
   private readonly lateDisposalFailures: Array<{ providerId: string; error: ProviderError }> = [];
+  /** Adapters whose disposal has started: they never acquire a new request lease. */
+  private readonly disposingAdapters = new WeakSet<ProviderAdapter>();
   private lifecycleState: "open" | "disposing" | "disposed" = "open";
   private disposeAllPromise: Promise<void> | undefined;
   private defaultProviderId: string | undefined;
@@ -725,6 +736,75 @@ export class ProviderRuntime {
     this.events = events;
   }
 
+  /**
+   * Probes created adapters on demand. Providers without healthCheck() are
+   * returned as undefined (unsupported). The hook has no signal or timeout;
+   * a non-settling hook therefore keeps this call pending.
+   *
+   * Without a providerId this sweeps the created adapters sequentially and
+   * fails fast: the first thrown or malformed result aborts the sweep and is
+   * propagated (results gathered so far are discarded). An adapter disposed
+   * after the sweep starts is skipped and omitted from the returned map.
+   */
+  async checkHealth(providerId?: string): Promise<ReadonlyMap<string, ProviderHealth | undefined>> {
+    if (this.lifecycleState !== "open") throw this.runtimeClosedError(providerId ?? "", "healthCheck");
+    const targets = providerId === undefined ? [...this.adapters.entries()] : [[providerId, this.adapters.get(providerId)] as const];
+    const results = new Map<string, ProviderHealth | undefined>();
+    for (const [id, adapter] of targets) {
+      if (adapter === undefined) {
+        throw new ProviderError(
+          'Provider "' + id + '" has no created adapter; call createAdapter("' + id + '") before checkHealth()',
+          { retryable: false, details: { category: "invalid-request", providerId: id, method: "healthCheck" } },
+        );
+      }
+      if (this.adapters.get(id) !== adapter) continue;
+      if (this.disposingAdapters.has(adapter)) {
+        if (providerId !== undefined) throw this.adapterDisposingError(id, "healthCheck");
+        continue;
+      }
+      const releaseRequest = this.acquireRequest(adapter);
+      try {
+        if (typeof adapter.healthCheck !== "function") {
+          results.set(id, undefined);
+          continue;
+        }
+        let health: unknown;
+        try {
+          health = await adapter.healthCheck();
+        } catch (error) {
+          const failure = new ProviderError('Provider "' + id + '" healthCheck failed', {
+            cause: error,
+            retryable: false,
+            details: { category: "provider-failed", providerId: id, method: "healthCheck" },
+          });
+          this.captureFailure(id, undefined, "healthCheck", failure);
+          throw failure;
+        }
+        const valid = isRecord(health)
+          && (health.status === "healthy" || health.status === "degraded" || health.status === "unavailable")
+          && typeof health.checkedAt === "string" && Number.isFinite(Date.parse(health.checkedAt))
+          && (health.message === undefined || typeof health.message === "string");
+        if (!valid) {
+          const failure = new ProviderError('Provider "' + id + '" healthCheck returned an invalid result', {
+            retryable: false,
+            details: { category: "provider-failed", providerId: id, method: "healthCheck" },
+          });
+          this.captureFailure(id, undefined, "healthCheck", failure);
+          throw failure;
+        }
+        const record = health as Record<string, unknown>;
+        results.set(id, {
+          status: record.status as ProviderHealth["status"],
+          checkedAt: record.checkedAt as string,
+          ...(record.message === undefined ? {} : { message: record.message as string }),
+        });
+      } finally {
+        releaseRequest();
+      }
+    }
+    return results;
+  }
+
   // ----- Model catalog / discovery -----
 
   /**
@@ -746,6 +826,10 @@ export class ProviderRuntime {
             { retryable: false, details: { category: "invalid-request", providerId: id, method: "listModels" } },
           );
         }
+        continue;
+      }
+      if (this.disposingAdapters.has(adapter)) {
+        if (providerId !== undefined) throw this.adapterDisposingError(id, "listModels");
         continue;
       }
       targetAdapters.push({ providerId: id, adapter });
@@ -1064,6 +1148,9 @@ export class ProviderRuntime {
         const failure = await this.trackDisposal(providerId, previous);
         if (failure !== undefined) throw failure;
       } catch (error) {
+        // Never leave a failed-dispose adapter dispatchable.
+        if (this.adapters.get(providerId) === previous) this.adapters.delete(providerId);
+        this.modelCatalog.delete(providerId);
         try {
           await this.trackDisposal(providerId, adapter);
         } catch {
@@ -1121,6 +1208,7 @@ export class ProviderRuntime {
 
   private async disposeAdaptersAfterCreates(): Promise<void> {
     const entries = [...this.adapters.entries()];
+    for (const [, adapter] of entries) this.disposingAdapters.add(adapter);
     this.adapters.clear();
     this.modelCatalog.clear();
     const failures = this.lateDisposalFailures.splice(0);
@@ -1163,6 +1251,7 @@ export class ProviderRuntime {
   }
 
   private trackDisposal(providerId: string, adapter: ProviderAdapter): Promise<ProviderError | undefined> {
+    this.disposingAdapters.add(adapter);
     const task = (async (): Promise<ProviderError | undefined> => {
       try {
         await this.waitForAdapterIdle(adapter);
@@ -1378,6 +1467,13 @@ export class ProviderRuntime {
     await this.emitRequestEvent(ProviderEventTypes.RequestFailed, payload, correlationId);
   }
 
+  private adapterDisposingError(providerId: string, method: string): ProviderError {
+    return new ProviderError(
+      'Provider "' + providerId + '" adapter is being disposed; call createAdapter("' + providerId + '") after disposal completes',
+      { retryable: false, details: { category: "unavailable", providerId, method } },
+    );
+  }
+
   private requireAdapter(providerId: string, method: "invoke" | "stream"): ProviderAdapter {
     if (this.lifecycleState !== "open") throw this.runtimeClosedError(providerId, method);
     const adapter = this.adapters.get(providerId);
@@ -1387,6 +1483,7 @@ export class ProviderRuntime {
         { retryable: false, details: { category: "invalid-request", providerId, method } },
       );
     }
+    if (this.disposingAdapters.has(adapter)) throw this.adapterDisposingError(providerId, method);
     return adapter;
   }
 
@@ -1452,7 +1549,7 @@ export class ProviderRuntime {
       message: error.message,
       moduleId: "nexus.provider-runtime",
       context: { providerId, modelId, method, category: error.details?.category },
-      error: error.toJSON(),
+      error: sanitizeDiagnosticError(error),
     });
   }
 }

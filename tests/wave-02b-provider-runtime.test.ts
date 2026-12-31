@@ -599,7 +599,7 @@ describe("Wave 02-B B1: ProviderRuntime adapter lifecycle", () => {
       },
     );
     assert.equal(replacementDisposed, 1, "replacement adapter must be disposed best-effort");
-    assert.equal(fixture.runtime.hasAdapter("p-one"), true);
+    assert.equal(fixture.runtime.hasAdapter("p-one"), false, "a failed-dispose previous adapter must not stay dispatchable");
     assert.ok(fixture.diagnostics.some((entry) => entry.context?.method === "dispose"));
   });
 
