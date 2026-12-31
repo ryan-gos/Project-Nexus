@@ -42,6 +42,9 @@ These are target specifications, not claims that every capability is implemented
 | [Intelligence and Multimodal Context](INTELLIGENCE-CONTEXT-AND-MULTIMODAL-SPECIFICATION.md) | Context assembly, budgeting, trust labels, multimodal handling, voice, image and video |
 | [Nexus Lab Experimentation](NEXUS-LAB-EXPERIMENTATION-SPECIFICATION.md) | Experiment lifecycle, reproducibility, evaluation, isolation, budgets and promotion gates |
 | [Unified Command and Automation](UNIFIED-COMMAND-AUTOMATION-SPECIFICATION.md) | Command descriptors, discovery, triggers, automation lifecycle, approvals and loop prevention |
+| [Requirements Traceability and Coverage](REQUIREMENTS-TRACEABILITY-AND-COVERAGE-MATRIX.md) | Requirement groups for all 18+8 systems, adapters and implementation evidence gates |
+| [ADR Backlog and Decision Records](ADR-BACKLOG-AND-DECISION-RECORDS.md) | Prioritized unresolved architecture decisions, evaluation rules and ADR lifecycle |
+| [Contract Schema Templates and Validation](CONTRACT-SCHEMA-TEMPLATES-AND-VALIDATION.md) | Schema authoring rules, field semantics, state machines, compatibility and validation pipeline |
 
 ## Coverage checklist
 
