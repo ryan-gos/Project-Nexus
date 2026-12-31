@@ -48,3 +48,36 @@ Existing: Core + Workspace + Agent/Session slices + Provider Registry/Runtime,
 **Cross-cutting gates for every slice:** versioned contracts and adapter conformance; authorization at execution; bounded cancellation/retry; observed health and unknown outcomes; tests tied to exact revision; independent review; docs/status synced to evidence. No scope change to the 18 core systems + 8 cross-cutting capabilities; Unified Command stays cross-cutting. Remote/deployment work needs explicit authorization, not inferred from this roadmap.
 
 **Sources:** `docs/specifications/{SYSTEM-SPECIFICATIONS-INDEX,CORE-PRODUCT-SYSTEMS,KNOWLEDGE-ORCHESTRATION-SYSTEMS,CROSS-CUTTING-CAPABILITIES,PROVIDER-REGISTRY-ROUTING-AND-COST-SPECIFICATION,ORCHESTRATOR-AND-SESSION-MANAGER-SPECIFICATION,NACG-AND-SCHOOL-NODE-OPERATIONS-SPECIFICATION,TEST-STRATEGY-AND-RELEASE-ACCEPTANCE-SPECIFICATION}.md`; `docs/architecture/adr/README.md`.
+## Nexus OpenCode Bridge v0.1 — bounded integration path
+
+The Bridge is an implementation workstream within P01–P07, not a new system or adapter family.
+
+```text
+ChatGPT MCP client
+       |
+ secure HTTPS tunnel
+       |
+Nexus OpenCode Bridge (auth + allowlist + audit + approval gates)
+       |
+ local-only OpenCode Server API
+       |
+ OpenCode sessions / task execution
+       |
+ async status + final messages/results back through Bridge
+
+Existing MCP Adapter + Runtime Adapter boundaries
+Security / Policy + Observability + Automation
+       |
+       +---- later consumer: P02 Orchestrator (after v0.1 contract stabilizes)
+```
+
+| Gate | Required before |
+| --- | --- |
+| MCP transport and Runtime Adapter contracts | Bridge implementation |
+| Bridge identity, deny-by-default authorization, operation allowlist, revocation and audit | Any external ingress |
+| HTTPS tunnel boundary and local-only OpenCode Server binding | Remote ChatGPT access |
+| Async completion tracking and final-result retrieval | Claiming a task completed |
+| Explicit approval for destructive filesystem and Git merge/push operations | Those consequential operations |
+| Stable v0.1 contract and integration tests | Later P02 Orchestrator consumption |
+
+P01 Provider Independence is not a Bridge prerequisite. The Bridge must not expose OpenCode Server directly, must not treat queued prompts as completed work, and must not claim the entire MCP Adapter family is implemented. v0.1 is a simple session/task relay; multi-session scheduling remains the responsibility of the later Orchestrator.
