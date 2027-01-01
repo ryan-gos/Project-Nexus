@@ -266,6 +266,44 @@ describe("Anthropic Messages adapter prototype", () => {
     await assert.rejects(invalid.invoke!(REQUEST), /without stop_reason tool_use/);
   });
 
+  it("cancels a pending stream read when the caller aborts", async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const adapter = await makeAdapter(async () => new Response(body));
+    const controller = new AbortController();
+    const iterator = adapter.stream!(REQUEST, { signal: controller.signal })[Symbol.asyncIterator]();
+    const pending = iterator.next();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    controller.abort();
+    await assert.rejects(pending, (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.details?.category, "cancelled");
+      return true;
+    });
+    assert.equal(cancelled, true);
+  });
+
+  it("wraps a failed response-body read as a provider error", async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode(sse("message_start", {
+          type: "message_start",
+          message: { model: "claude-test", content: [], usage: {} },
+        })));
+        controller.error(new Error("ECONNRESET"));
+      },
+    });
+    const adapter = await makeAdapter(async () => new Response(body));
+    await assert.rejects(async () => {
+      for await (const event of adapter.stream!(REQUEST)) void event;
+    }, /stream read failed/);
+  });
+
   it("classifies an already-aborted request as cancelled", async () => {
     const controller = new AbortController();
     controller.abort();
