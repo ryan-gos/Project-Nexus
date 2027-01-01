@@ -9,7 +9,7 @@ import {
 } from "@nexus/contracts";
 import { ConfigService, EventBus } from "@nexus/core";
 import { createLogger } from "@nexus/infrastructure";
-import { createAnthropicMessagesProviderFactory } from "../dist/providers/anthropic-messages-provider.js";
+import { createAnthropicMessagesProviderFactory, type AnthropicMessagesOptions } from "../dist/providers/anthropic-messages-provider.js";
 
 const PROVIDER_ID = "anthropic.messages";
 const REQUEST: ProviderRequest = {
@@ -49,7 +49,7 @@ function sse(event: string, payload: Record<string, unknown>): string {
   return `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
 }
 
-function makeAdapter(fetch: typeof globalThis.fetch, options: Record<string, unknown> = {}) {
+function makeAdapter(fetch: typeof globalThis.fetch, options: Partial<AnthropicMessagesOptions> = {}) {
   const factory = createAnthropicMessagesProviderFactory({
     baseUrl: "https://anthropic.fixture.invalid/v1",
     maxTokens: 321,
@@ -142,7 +142,7 @@ describe("Anthropic Messages adapter prototype", () => {
       sse("content_block_delta", { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "world" } }),
       sse("content_block_stop", { type: "content_block_stop", index: 0 }),
       sse("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } }),
-      sse("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 4 } }),
+      sse("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { input_tokens: 6, output_tokens: 4 } }),
       sse("message_stop", { type: "message_stop" }),
     ];
     const adapter = await makeAdapter(async () => response(chunks));
