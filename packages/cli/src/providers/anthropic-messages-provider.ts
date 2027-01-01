@@ -164,20 +164,35 @@ function mapStopReason(value: unknown): ProviderFinishReason {
   return "unknown";
 }
 
-function mapUsage(value: unknown): ProviderTokenUsage | undefined {
-  if (!isRecord(value)) return undefined;
+interface AnthropicUsageParts {
+  input?: number;
+  cacheCreate?: number;
+  cacheRead?: number;
+  output?: number;
+}
+
+function mergeUsageParts(current: AnthropicUsageParts, value: unknown): AnthropicUsageParts {
+  if (!isRecord(value)) return current;
+  const next = { ...current };
   const input = nonNegative(value.input_tokens);
-  const cacheCreate = nonNegative(value.cache_creation_input_tokens) ?? 0;
-  const cacheRead = nonNegative(value.cache_read_input_tokens) ?? 0;
+  const cacheCreate = nonNegative(value.cache_creation_input_tokens);
+  const cacheRead = nonNegative(value.cache_read_input_tokens);
   const output = nonNegative(value.output_tokens);
-  const totalInput = input === undefined && cacheCreate === 0 && cacheRead === 0
-    ? undefined
-    : (input ?? 0) + cacheCreate + cacheRead;
-  if (totalInput === undefined && output === undefined) return undefined;
+  if (input !== undefined) next.input = input;
+  if (cacheCreate !== undefined) next.cacheCreate = cacheCreate;
+  if (cacheRead !== undefined) next.cacheRead = cacheRead;
+  if (output !== undefined) next.output = output;
+  return next;
+}
+
+function toProviderUsage(parts: AnthropicUsageParts): ProviderTokenUsage | undefined {
+  const hasInput = parts.input !== undefined || parts.cacheCreate !== undefined || parts.cacheRead !== undefined;
+  if (!hasInput && parts.output === undefined) return undefined;
+  const inputTokens = (parts.input ?? 0) + (parts.cacheCreate ?? 0) + (parts.cacheRead ?? 0);
   return {
-    ...(totalInput === undefined ? {} : { inputTokens: totalInput }),
-    ...(output === undefined ? {} : { outputTokens: output }),
-    ...(totalInput === undefined || output === undefined ? {} : { totalTokens: totalInput + output }),
+    ...(hasInput ? { inputTokens } : {}),
+    ...(parts.output === undefined ? {} : { outputTokens: parts.output }),
+    ...(!hasInput || parts.output === undefined ? {} : { totalTokens: inputTokens + parts.output }),
   };
 }
 
@@ -203,7 +218,7 @@ function mapResponse(payload: unknown, requestedModel: string): ProviderResponse
     else if (entry.type === "tool_use") toolCalls.push(mapToolUse(entry));
     else throw providerError(`Anthropic response content block "${String(entry.type)}" is not representable by provider@1.1.0`);
   }
-  const usage = mapUsage(payload.usage);
+  const usage = toProviderUsage(mergeUsageParts({}, payload.usage));
   return {
     content,
     finishReason: mapStopReason(payload.stop_reason),
@@ -310,7 +325,7 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
       let messageDeltaSeen = false;
       let messageStopped = false;
       let finishReason: ProviderFinishReason = "unknown";
-      let usage: ProviderTokenUsage | undefined;
+      let usageParts: AnthropicUsageParts = {};
       let content = "";
       const abort = (): void => { void reader.cancel(callOptions?.signal?.reason).catch(() => undefined); };
       callOptions?.signal?.addEventListener("abort", abort, { once: true });
@@ -338,7 +353,7 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
         if (name === "message_start") {
           if (started || !isRecord(payload.message)) throw providerError("Anthropic stream has an invalid message_start");
           started = true;
-          usage = mapUsage(payload.message.usage);
+          usageParts = mergeUsageParts(usageParts, payload.message.usage);
           yield { type: "start", model: { providerId: PROVIDER_ID, modelId: request.model.modelId } };
           return;
         }
@@ -400,26 +415,9 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
           if (!isRecord(payload.delta)) throw providerError("Anthropic message_delta is malformed");
           messageDeltaSeen = true;
           finishReason = mapStopReason(payload.delta.stop_reason);
-          if (isRecord(payload.usage)) {
-            const next = mapUsage(payload.usage);
-            if (next !== undefined) {
-              // Anthropic message_delta usage is cumulative; omitted fields retain
-              // the last reported value rather than being reset or summed.
-              usage = {
-                ...(usage ?? {}),
-                ...next,
-                ...(next.inputTokens === undefined && usage?.inputTokens !== undefined
-                  ? { inputTokens: usage.inputTokens }
-                  : {}),
-                ...(next.totalTokens === undefined && usage?.totalTokens !== undefined
-                  ? { totalTokens: usage.totalTokens }
-                  : {}),
-              };
-              if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) {
-                usage.totalTokens = usage.inputTokens + usage.outputTokens;
-              }
-            }
-          }
+          // Anthropic usage values are cumulative. Update only fields actually
+          // present, retaining cache counters omitted from later message_delta events.
+          usageParts = mergeUsageParts(usageParts, payload.usage);
           return;
         }
         if (name === "message_stop") {
@@ -438,7 +436,7 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
               content,
               finishReason,
               ...(toolCalls.length > 0 ? { toolCalls } : {}),
-              ...(usage === undefined ? {} : { usage }),
+              ...(toProviderUsage(usageParts) === undefined ? {} : { usage: toProviderUsage(usageParts) }),
               model: { providerId: PROVIDER_ID, modelId: request.model.modelId },
             },
           };
