@@ -249,6 +249,73 @@ describe("Anthropic Messages adapter prototype", () => {
     });
   });
 
+  it("maps invoke tool_use only when stop_reason is tool_use", async () => {
+    const valid = await makeAdapter(async () => new Response(JSON.stringify({
+      content: [{ type: "tool_use", id: "toolu_2", name: "weather", input: { city: "Tokyo" } }],
+      stop_reason: "tool_use",
+      usage: { input_tokens: 2, output_tokens: 3 },
+    }), { status: 200 }));
+    const result = await valid.invoke!(REQUEST);
+    assert.equal(result.finishReason, "tool-calls");
+    assert.deepEqual(result.toolCalls, [{ id: "toolu_2", name: "weather", arguments: { city: "Tokyo" } }]);
+
+    const invalid = await makeAdapter(async () => new Response(JSON.stringify({
+      content: [{ type: "tool_use", id: "toolu_2", name: "weather", input: {} }],
+      stop_reason: "end_turn",
+    }), { status: 200 }));
+    await assert.rejects(invalid.invoke!(REQUEST), /without stop_reason tool_use/);
+  });
+
+  it("classifies an already-aborted request as cancelled", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const adapter = await makeAdapter(async (_input, init) => {
+      if (init?.signal?.aborted) throw new Error("aborted");
+      return new Response("{}", { status: 200 });
+    });
+    await assert.rejects(adapter.invoke!(REQUEST, { signal: controller.signal }), (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.details?.category, "cancelled");
+      return true;
+    });
+  });
+
+  it("bounds HTTP error-body reads and cancels oversized bodies", async () => {
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("x".repeat(12_000)));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const adapter = await makeAdapter(async () => new Response(body, { status: 500, statusText: "Internal Server Error" }));
+    await assert.rejects(adapter.invoke!(REQUEST), /HTTP 500/);
+    assert.equal(cancelled, true);
+  });
+
+  it("requires every content block to stop before message_stop and rejects incomplete blocks", async () => {
+    const missingStop = await makeAdapter(async () => response([
+      sse("message_start", { type: "message_start", message: { model: "claude-test", content: [], usage: {} } }),
+      sse("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }),
+      sse("message_delta", { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } }),
+      sse("message_stop", { type: "message_stop" }),
+    ]));
+    await assert.rejects(async () => {
+      for await (const event of missingStop.stream!(REQUEST)) void event;
+    }, /before a content_block_stop/);
+
+    const incomplete = await makeAdapter(async () => response([
+      sse("message_start", { type: "message_start", message: { model: "claude-test", content: [], usage: {} } }),
+      sse("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "toolu_3", name: "weather", input: {} } }),
+      sse("content_block_stop", { type: "content_block_stop", index: 0, incomplete: true }),
+    ]));
+    await assert.rejects(async () => {
+      for await (const event of incomplete.stream!(REQUEST)) void event;
+    }, /incomplete content blocks are not supported/);
+  });
+
   it("rejects prior tool-result history that provider@1.1.0 cannot represent", async () => {
     let calls = 0;
     const adapter = await makeAdapter(async () => {
