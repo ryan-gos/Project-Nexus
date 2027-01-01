@@ -70,27 +70,14 @@ function redact(value: string, apiKey?: string): string {
   let safe = value;
   if (apiKey) {
     safe = safe.split(apiKey).join("[redacted]");
-    // Error bodies are retained as raw JSON text. A provider or proxy may
-    // encode individual API-key characters as JSON unicode escapes, so also
-    // redact that equivalent representation before exposing the detail.
+    // Error bodies are retained as raw JSON text; redact unicode-escaped
+    // representations too, before any raw provider detail is exposed.
     const escapedKey = apiKey
       .split("")
       .map((character) => {
-        const literal = character.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\function redact(value: string, apiKey?: string): string {
-  const safe = apiKey ? value.split(apiKey).join("[redacted]") : value;
-  const encoder = new TextEncoder();
-  let result = "";
-  let bytes = 0;
-  for (const character of safe) {
-    const size = encoder.encode(character).byteLength;
-    if (bytes + size > MAX_ERROR_BYTES) break;
-    result += character;
-    bytes += size;
-  }
-  return result;
-}");
-        const unicode = `\\\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`;
-        return `(?:${literal}|${unicode})`;
+        const literal = character.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&");
+        const unicode = "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0");
+        return "(?:" + literal + "|" + unicode + ")";
       })
       .join("");
     safe = safe.replace(new RegExp(escapedKey, "g"), "[redacted]");
