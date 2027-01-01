@@ -113,7 +113,6 @@ Covered in the prototype test suite: request/header mapping, named SSE event/typ
 
 Remaining before any production-support claim:
 
-
 1. named SSE event and JSON `type` agreement, including mismatch rejection;
 2. message lifecycle, multiple content-block indexes, interleaving, and blocks delivered whole without deltas;
 3. text delta and tool-input partial JSON accumulation, malformed JSON and incomplete block;
