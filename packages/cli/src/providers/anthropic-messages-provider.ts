@@ -75,9 +75,10 @@ function redact(value: string, apiKey?: string): string {
     const escapedKey = apiKey
       .split("")
       .map((character) => {
-        const literal = character.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&");
-        const unicode = "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0");
-        return "(?:" + literal + "|" + unicode + ")";
+        const code = character.charCodeAt(0).toString(16).padStart(4, "0");
+        const literal = "\\u" + code;
+        const escaped = "\\\\u" + code;
+        return "(?:" + literal + "|" + escaped + ")";
       })
       .join("");
     safe = safe.replace(new RegExp(escapedKey, "g"), "[redacted]");
