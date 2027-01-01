@@ -267,6 +267,7 @@ describe("Wave 02-E additive-only public API vs Wave 02-D baseline (7d8dacd)", (
     const expectedFiles = [
       ...Object.keys(WAVE_02D_BASELINE_EXPORTS),
       ...Object.keys(WAVE_02E_NEW_EXPORTS),
+      "packages/cli/src/providers/anthropic-messages-provider.ts",
     ].sort();
     assert.deepEqual(relativeFiles, expectedFiles, "packages/*/src file set = 42 baseline + Wave 02-E + Wave 03 modules");
   });
