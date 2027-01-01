@@ -112,13 +112,12 @@ function mapMessages(request: ProviderRequest): { system?: string; messages: Jso
     if (message.role === "system") {
       system.push(messageText(message));
     } else if (message.role === "tool") {
-      if (!isNonEmptyString(message.toolCallId)) {
-        throw providerError("Anthropic tool result requires toolCallId", "invalid-request");
-      }
-      messages.push({
-        role: "user",
-        content: [{ type: "tool_result", tool_use_id: message.toolCallId, content: messageText(message) }],
-      });
+      // provider@1.1.0 has no assistant-message tool-call history field, so
+      // a tool_result cannot be paired losslessly with its preceding tool_use.
+      throw providerError(
+        "Anthropic prototype cannot represent prior assistant tool_use history with provider@1.1.0",
+        "invalid-request",
+      );
     } else {
       messages.push({ role: message.role, content: messageText(message) });
     }
