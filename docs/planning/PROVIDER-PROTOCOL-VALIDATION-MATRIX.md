@@ -1,7 +1,7 @@
 # Provider protocol validation matrix
 
 - **Status:** Evidence and test-plan document; no contract decision accepted.
-- **Repository baseline:** `main` at `da25396efd6b2260480736fb3d810b7e1e71c168` (2027-01-01).
+- **Repository baseline:** `main` at `6c53c64572d19d27beec128b565da192daadf61d` (2027-01-01).
 - **Decision:** `OPEN-PROVIDER-SCHEMA`.
 - **Scope:** Protocol characterization for OpenAI Chat Completions and Anthropic Messages, mapped against the existing Nexus `provider@1.1.0` boundary.
 - **Non-goal:** This document does not authorize a contract bump, a production Anthropic adapter, or a broad provider-runtime rewrite.
@@ -25,7 +25,7 @@ No live provider requests were made for this evaluation. CI must remain credenti
 | --- | --- | --- |
 | Canonical contract | `packages/contracts/src/provider.ts`: `ProviderContentPart` is text/image/file; `ProviderResponse.content` is a string; usage is input/output/total tokens; stream events are start/delta/tool-call/done/error. | v1.1 is a narrow chat-completion projection, not a lossless multimodal/event model. |
 | OpenAI-compatible adapter | `packages/cli/src/providers/vendor-provider.ts`; `ADR-033`; `docs/wave-05/vendor-provider.md`. Implements `/models`, `/chat/completions`, data-only SSE, tool-call fragment accumulation and usage mapping. | One real wire-protocol family has a production adapter. The adapter is explicitly OpenAI Chat Completions-shaped; it is not an OpenAI Responses adapter. |
-| Vendor tests | `packages/cli/test/vendor-provider.test.ts` injects a recording fake `fetch`, synthetic JSON and SSE streams; no provider credentials or live API are used. | Proves tested request/response mapping and failure behavior against controlled fixtures, not every compatible gateway. |
+| Vendor tests | `packages/cli/test/vendor-provider.test.ts` plus `packages/cli/test/provider-raw-wire-fixtures.test.ts` inject fake `fetch` responses and replay synthetic raw HTTP/SSE chunks through the real adapter; no provider credentials or live API are used. | Proves the request/response and raw-frame cases asserted by the current fixtures, not every compatible gateway or untested edge case. |
 | Normalized fixture provider | `packages/cli/src/providers/fixture-provider.ts` replays already-normalized `ProviderResponse` and `ProviderStreamEvent` values. | Useful for runtime/conformance tests, but it does not preserve raw vendor frames or prove protocol parsing. |
 | Conformance kit | `packages/core/src/provider-conformance.ts` validates the current adapter contract and terminal stream behavior. | Necessary baseline, but protocol-specific raw-frame assertions must live beside each wire decoder/adapter. |
 | Second protocol family | No Anthropic Messages adapter or raw Anthropic fixture suite is present in the repository at this baseline. | Anthropic is a documented comparison target only, not an implemented or tested Nexus integration. |
@@ -82,32 +82,26 @@ Reference: [OpenAI streaming guide](https://developers.openai.com/api/docs/guide
 
 ## 5. Raw protocol fixture plan
 
-The current normalized `ProviderFixture` is not sufficient for protocol validation. Add a separate test-only raw-wire fixture shape when the second adapter is scheduled; do not overload the production Provider contract with vendor JSON.
+The normalized `ProviderFixture` remains unsuitable for protocol validation. A separate test-only raw-wire fixture shape now exists in `packages/cli/test/provider-raw-wire-fixtures.test.ts`; it records protocol identity, synthetic provenance, request metadata, response status/headers and ordered body chunks, then replays those chunks through the real OpenAI Chat Completions adapter. Expected normalized events and terminal outcomes are asserted in the tests rather than embedded in the fixture record. Do not overload the production Provider contract with vendor JSON.
 
-Minimum fixture record:
+Current fixture coverage includes request dispatch, SSE frames split across transport chunks, usage-only final chunks, interleaved indexed tool-call fragments, finish-reason-plus-EOF without usage, malformed JSON rejection and explicit synthetic provenance. This is an initial Level B seam, not completion of the full matrix below.
 
-- protocol identifier and pinned fixture/schema revision;
-- request method, path, relevant non-secret headers and JSON body;
-- ordered raw response status/headers and body chunks (including chunk boundaries);
-- expected normalized response/events and expected terminal outcome;
-- provenance URL/date and a note identifying synthetic versus captured data;
-- redaction assertion: no API key, account identifier, private prompt or raw secret-bearing response body in committed fixtures.
-
-Fixtures should be deterministic and network-free. Captured payloads must be minimized, sanitized and checked into tests only when redistribution is permitted.
+Remaining fixture-harness hardening includes a pinned fixture/schema revision, provenance URL/date fields, first-class expected-outcome metadata, and explicit secret-redaction assertions. Fixtures remain deterministic and network-free. Captured payloads must be minimized, sanitized and checked into tests only when redistribution is permitted.
 
 ## 6. Required test matrix before accepting the decision
 
 ### Existing OpenAI Chat Completions adapter
 
-Retain current tests and add/confirm fixture cases for:
+Retain current tests. The raw-wire harness now directly covers transport-chunk splits, an empty-`choices` usage-only chunk, interleaved tool-call fragments keyed by index, finish-reason-plus-EOF with usage absent, `[DONE]`, and malformed JSON rejection. Existing adapter tests provide additional fake-fetch coverage.
 
-1. multiple tool calls interleaved by index, with identity and JSON arguments split across arbitrary chunk boundaries;
-2. empty `choices` usage-only final chunk and missing usage after interruption;
-3. finish reason before usage, usage absent, and usage arriving after the finish reason;
-4. `[DONE]`, finish-reason-plus-EOF, and EOF without a finish reason;
-5. malformed JSON, in-band error, HTTP failure, abort and reader failure;
-6. unsupported content parts rejected before network dispatch;
-7. response fields that the current canonical contract cannot represent are explicitly documented as unsupported, not silently discarded.
+Remaining cases to add or explicitly confirm at raw-wire level:
+
+1. multiple tool calls interleaved by index with arguments split at arbitrary byte boundaries (current test splits fields across SSE events; transport splitting is separately covered);
+2. interrupted streams without a finish reason, and usage missing after an interrupted stream;
+3. finish reason before usage with usage absent, delayed usage and usage-only chunk timing;
+4. in-band error events, HTTP failure bodies, abort and reader failure;
+5. unsupported content parts rejected before network dispatch;
+6. response fields that the current canonical contract cannot represent are explicitly documented as unsupported, not silently discarded.
 
 ### Anthropic Messages protocol characterization / future adapter
 
@@ -133,7 +127,7 @@ Before claiming support, add raw-wire fixtures and tests for:
 
 1. The current evidence supports keeping the existing OpenAI Chat Completions adapter on `provider@1.1.0`; it does not prove universal OpenAI-compatible gateway behavior.
 2. Anthropic Messages demonstrates materially different event framing, block identity, partial tool-input and usage semantics. The current contract cannot represent these losslessly.
-3. The additive-hybrid direction remains a candidate, but this document does not select it. A raw-wire fixture boundary and a second protocol adapter prototype are the next evidence-producing steps.
+3. The additive-hybrid direction remains a candidate, but this document does not select it. The initial raw-wire fixture boundary is now in place; remaining OpenAI edge fixtures and a second-protocol adapter prototype are the next evidence-producing steps.
 4. Do not accept `OPEN-PROVIDER-SCHEMA`, bump `provider@1.1.0`, or begin broad route/capability enforcement from this document alone.
 5. Keep OpenAI Responses as a separately tracked future protocol surface, not an implicit feature of the Chat Completions adapter.
 
