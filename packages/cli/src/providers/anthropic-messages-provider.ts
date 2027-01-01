@@ -402,7 +402,23 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
           finishReason = mapStopReason(payload.delta.stop_reason);
           if (isRecord(payload.usage)) {
             const next = mapUsage(payload.usage);
-            if (next !== undefined) usage = next;
+            if (next !== undefined) {
+              // Anthropic message_delta usage is cumulative; omitted fields retain
+              // the last reported value rather than being reset or summed.
+              usage = {
+                ...(usage ?? {}),
+                ...next,
+                ...(next.inputTokens === undefined && usage?.inputTokens !== undefined
+                  ? { inputTokens: usage.inputTokens }
+                  : {}),
+                ...(next.totalTokens === undefined && usage?.totalTokens !== undefined
+                  ? { totalTokens: usage.totalTokens }
+                  : {}),
+              };
+              if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) {
+                usage.totalTokens = usage.inputTokens + usage.outputTokens;
+              }
+            }
           }
           return;
         }
