@@ -77,37 +77,30 @@ export function correlateTaskResult(messages: readonly OpencodeMessage[], userMe
   if (index < 0) return { status: "unknown" };
 
   const userCreated = ordered[index]?.time?.created ?? 0;
-  const assistantCandidates = ordered
-    .slice(index + 1)
-    .filter((message) => message.type === "assistant" && (message.time?.created ?? 0) >= userCreated);
-  if (assistantCandidates.length === 0) return { status: "unknown" };
-
-  // For a single prompt turn, there is exactly one contiguous assistant window.
-  // If multiple assistant messages exist, we require an idle terminal before the
-  // next user message and take the last assistant in that window.
   const nextUser = ordered.slice(index + 1).find((message) => message.type === "user");
   const nextUserCreated = nextUser?.time?.created ?? Number.POSITIVE_INFINITY;
   const turnMessages = ordered
     .slice(index + 1)
     .filter((message) => (message.time?.created ?? 0) < nextUserCreated);
+  const turnAssistants = turnMessages.filter(
+    (message) => message.type === "assistant" && (message.time?.created ?? 0) >= userCreated,
+  );
+  if (turnAssistants.length === 0) return { status: "unknown" };
+
   const idleTerminals = turnMessages.filter(
     (message) => message.type === "idle" && idleOutcome(message) !== undefined,
   );
   if (idleTerminals.length > 1) return { status: "unknown" };
-  const terminal =
-    idleTerminals[0] ??
-    turnMessages
-      .slice()
-      .reverse()
-      .find((message) => message.type === "assistant" && message.finish === "error");
+  const assistantError = turnMessages
+    .slice()
+    .reverse()
+    .find((message) => message.type === "assistant" && message.finish === "error");
+  const terminal = idleTerminals[0] ?? assistantError;
   if (terminal === undefined) return { status: "unknown" };
 
   const idle = idleOutcome(terminal);
   if (idle !== undefined) {
-    const finalAssistant = turnMessages
-      .filter((message) => message.type === "assistant")
-      .slice()
-      .reverse()[0];
+    const finalAssistant = turnAssistants.slice().reverse()[0];
     const finalText = finalAssistant === undefined ? "" : assistantText(finalAssistant);
     return {
       status: statusFromOutcome(idle),
@@ -116,7 +109,13 @@ export function correlateTaskResult(messages: readonly OpencodeMessage[], userMe
     };
   }
 
-  return { status: "failed", outcome: "failed" };
+  const finalAssistant = turnAssistants.slice().reverse()[0];
+  const finalText = finalAssistant === undefined ? "" : assistantText(finalAssistant);
+  return {
+    status: "failed",
+    outcome: "failed",
+    finalText: finalText.length > 0 ? finalText : undefined,
+  };
 }
 
 export class TaskTracker {

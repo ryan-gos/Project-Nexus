@@ -96,6 +96,32 @@ describe("P04 Bridge v0.1 config and security", () => {
       outcome: "failed",
       finalText: "old-result",
     });
+
+    // An assistant message after the next user message does not belong to the earlier prompt.
+    assert.deepEqual(
+      correlateTaskResult(
+        [
+          msg("msg_u1", "user", 1000),
+          msg("msg_u2", "user", 1005),
+          msg("msg_a2", "assistant", 1020, { finish: "stop", content: [{ type: "text", text: "later" }] }),
+          msg("msg_idle2", "idle", 1025, { outcome: "succeeded" }),
+        ] as never,
+        "msg_u1",
+      ),
+      { status: "unknown" },
+    );
+
+    // Failed assistant finish is retained as a failed outcome with its text.
+    assert.deepEqual(
+      correlateTaskResult(
+        [
+          msg("msg_err_user", "user", 1000),
+          msg("msg_err_assistant", "assistant", 1010, { finish: "error", content: [{ type: "text", text: "provider failed" }] }),
+        ] as never,
+        "msg_err_user",
+      ),
+      { status: "failed", outcome: "failed", finalText: "provider failed" },
+    );
   });
 
   it("keeps sequential and concurrent tasks isolated", () => {
@@ -143,14 +169,8 @@ describe("P04 Bridge v0.1 config and security", () => {
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (url.includes("/api/config")) {
-        return new Response(JSON.stringify([{ info: { permissions: [{ action: "shell", resource: "*", effect: "allow" }] } }]), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
       if (url.includes("/api/session/")) {
-        return new Response(JSON.stringify({ data: { id: "ses_test", projectID: "p", cost: 0, tokens: {}, time: { created: 1, updated: 1 }, location: { directory: process.cwd() } } }), {
+        return new Response(JSON.stringify({ data: { id: "ses_test", projectID: "p", cost: 0, tokens: {}, time: { created: 1, updated: 1 }, location: { directory: process.cwd() }, permissions: [{ action: "shell", resource: "*", effect: "allow" }] } }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
@@ -166,7 +186,7 @@ describe("P04 Bridge v0.1 config and security", () => {
       assert.equal(result.status, 200);
       const callResult = result.json?.["result"] as Record<string, unknown>;
       assert.equal(callResult["isError"], true);
-      assert.match(JSON.stringify(callResult), /too broad|Unable to verify/);
+      assert.match(JSON.stringify(callResult), /permissions are not restricted/);
     } finally {
       await handle.close();
       globalThis.fetch = originalFetch;

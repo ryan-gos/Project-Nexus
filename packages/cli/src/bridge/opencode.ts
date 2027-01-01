@@ -13,6 +13,7 @@ export interface OpencodeSession {
   tokens: unknown;
   time: { created: number; updated: number; busy?: number; idle?: number; archived?: number };
   location: { directory: string };
+  permissions?: Array<{ action?: string; resource?: string; effect?: string }>;
   outcome?: "succeeded" | "failed" | "interrupted";
   [key: string]: unknown;
 }
@@ -141,10 +142,6 @@ export class OpencodeClient {
     return this.request<unknown>("GET", "/api/info");
   }
 
-  async getConfig(): Promise<unknown> {
-    return this.request<unknown>("GET", "/api/config");
-  }
-
   async listSessions(directory: string, limit: number): Promise<readonly OpencodeSession[]> {
     const url = new URL("/api/session", this.baseUrl + "/");
     url.searchParams.set("directory", directory);
@@ -159,9 +156,10 @@ export class OpencodeClient {
     return response.data;
   }
 
-  async createSession(input: { title?: string; directory: string }): Promise<OpencodeSession> {
+  async createSession(input: { title?: string; directory: string; permissions?: ReadonlyArray<{ action: string; resource: string; effect: "allow" | "deny" | "ask" }> }): Promise<OpencodeSession> {
     const body: Record<string, unknown> = { location: { directory: input.directory } };
     if (input.title !== undefined) body.title = input.title;
+    if (input.permissions !== undefined) body.permissions = input.permissions;
     const response = await this.request<{ data: OpencodeSession }>("POST", "/api/session", body);
     return response.data;
   }

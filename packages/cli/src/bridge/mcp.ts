@@ -169,6 +169,7 @@ function safeTask(task: TaskRecord): Record<string, unknown> {
     outcome: task.outcome,
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
+    finalText: task.finalText,
     finalTextLength: task.finalText === undefined ? undefined : task.finalText.length,
     error: task.error,
   };
@@ -189,40 +190,6 @@ export class McpServer {
 
   tools(): readonly ToolDefinition[] {
     return TOOL_DEFINITIONS.filter((tool) => this.config.toolAllowlist.includes(tool.name as never));
-  }
-
-  private async assertSafeDispatchPermissions(): Promise<void> {
-    let config: unknown;
-    try {
-      config = await this.client.getConfig();
-    } catch {
-      throw new ConflictError("Unable to verify OpenCode tool permissions; remote task dispatch is disabled");
-    }
-    const documents = Array.isArray(config) ? config : [config];
-    const permissions: Array<Record<string, unknown>> = [];
-    for (const document of documents) {
-      if (document === null || typeof document !== "object") continue;
-      const info = (document as Record<string, unknown>)["info"];
-      if (info === null || typeof info !== "object") continue;
-      const list = (info as Record<string, unknown>)["permissions"];
-      if (!Array.isArray(list)) continue;
-      for (const entry of list) {
-        if (entry !== null && typeof entry === "object") permissions.push(entry as Record<string, unknown>);
-      }
-    }
-    if (permissions.length === 0) {
-      throw new ConflictError("OpenCode permissions were not exposed; remote task dispatch is disabled");
-    }
-    const broadAllow = permissions.some((entry) => {
-      if (entry["effect"] !== "allow") return false;
-      const action = String(entry["action"] ?? "");
-      const resource = String(entry["resource"] ?? "");
-      if (resource !== "*") return false;
-      return ["shell", "edit", "read", "glob", "grep", "webfetch", "websearch"].includes(action);
-    });
-    if (broadAllow) {
-      throw new ConflictError("OpenCode permissions are too broad for remote task dispatch; restrict shell/edit/read to the project root or deny them first");
-    }
   }
 
   private async callTool(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -255,20 +222,28 @@ export class McpServer {
       }
       case "opencode_create_session": {
         const title = optionalString(args, "title");
-        const session = await this.client.createSession({ title, directory: this.config.projectRoot });
+        const session = await this.client.createSession({
+          title,
+          directory: this.config.projectRoot,
+          permissions: [{ action: "*", resource: "*", effect: "deny" }],
+        });
         return safeSession(session);
       }
       case "opencode_submit_task": {
         if (!this.config.enableTaskDispatch) {
           throw new ConflictError("Remote task dispatch is disabled; validate OpenCode tool permissions and enable explicitly");
         }
-        await this.assertSafeDispatchPermissions();
         const sessionId = textArg(args, "sessionId");
         const text = textArg(args, "text");
         const idempotencyKey = optionalString(args, "idempotencyKey");
         const session = await this.client.getSession(sessionId);
         if (!isAllowedDirectory(session, this.config.projectRoot)) {
           throw new ConflictError("Session is outside the configured project root");
+        }
+        const permissions = session.permissions;
+        const denyAll = Array.isArray(permissions) && permissions.some((rule) => rule.action === "*" && rule.resource === "*" && rule.effect === "deny");
+        if (!denyAll) {
+          throw new ConflictError("Session permissions are not restricted; remote task dispatch is disabled");
         }
         const task = await this.tracker.submit({ sessionId, text, idempotencyKey });
         return { taskId: task.taskId, sessionId: task.sessionId, status: "queued" };

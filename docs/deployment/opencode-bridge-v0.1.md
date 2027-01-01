@@ -46,7 +46,7 @@ Or run scripts/start-opencode-bridge.ps1 after setting secrets.
 ## Security boundaries and remaining risks
 
 - Project Root Validation: Bridge checks that the OpenCode session's location.directory equals BRIDGE_PROJECT_ROOT and creates sessions in that directory. This is a routing/allowlist check only; it is NOT OS-level filesystem isolation and does NOT prevent an OpenCode agent/tool from accessing other paths if OpenCode permissions allow it.
-- OpenCode Tool Permission: Remote task dispatch is disabled by default (BRIDGE_ENABLE_TASK_DISPATCH=false). When explicitly enabled, Bridge reads OpenCode /api/config and refuses dispatch if permissions are unavailable or contain broad allow rules for shell/edit/read/glob/grep/webfetch/websearch with resource "*". This is a conservative check of OpenCode's reported configuration, not a guarantee of sandboxing. Operators must configure restrictive OpenCode permissions for the configured project before enabling dispatch.
+- OpenCode Tool Permission: Remote task dispatch is disabled by default (BRIDGE_ENABLE_TASK_DISPATCH=false). Bridge-created sessions are sent with a session-level permission ruleset of [{"action":"*","resource":"*","effect":"deny"}] (all tools denied). Even when dispatch is explicitly enabled, opencode_submit_task refuses any session whose permissions do not include that deny-all rule (for example sessions created outside Bridge or inheriting broad project/global permissions). Session-level permissions are reported by OpenCode and are the boundary Bridge checks; they still depend on OpenCode enforcing them and are not a guarantee of OS isolation.
 - OS-level Filesystem Isolation: not implemented. Use a dedicated OS account, restricted project directory, and OpenCode permission policy for any untrusted remote use.
 - No arbitrary shell execution tool is exposed by the Bridge. The Bridge never provides an arbitrary shell interface.
 - Bridge authentication uses bearer BRIDGE_TOKEN with constant-time comparison; no credential is inherited from OpenCode.
@@ -57,11 +57,11 @@ Or run scripts/start-opencode-bridge.ps1 after setting secrets.
 ## Task correlation
 
 - Each task records the OpenCode user message ID returned by the prompt endpoint.
-- Final status and finalText are derived only by correlating that user message ID to the following assistant output and idle terminal message within the same session.
-- Session-level outcome alone is never used. Historical turns are ignored.
-- If the assistant output or terminal marker cannot be unambiguously associated with the task (for example concurrent prompts in one session), status is unknown rather than completed or failed.
+- OpenCode v2 message listing is newest-first; Bridge sorts a snapshot by message time and considers only the window from the submitted user message up to the next user message.
+- Final status and finalText are derived only from assistant output inside that window plus its terminal marker (an idle outcome or an assistant finish=error). Session-level outcome alone is never used; historical turns are ignored.
+- If there is no assistant output inside the window, more than one idle terminal, or no unambiguous terminal marker (for example overlapping concurrent prompts in one session), status is unknown rather than completed or failed.
 - Task tracking is in-memory only. After a Bridge restart, a previously issued taskId is not found; no result is fabricated. OpenCode terminal messages remain queryable through opencode_get_messages.
-- Submission returns queued. Poll opencode_get_task_status or opencode_get_messages for terminal completion.
+- Submission returns queued. Poll opencode_get_task_status or opencode_get_messages for terminal completion. The task status includes the correlated finalText only after that task reaches a terminal state.
 
 ## MCP HTTP protocol behavior
 
