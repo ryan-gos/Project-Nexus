@@ -83,7 +83,6 @@ describe("Anthropic Messages adapter prototype", () => {
         { role: "system", content: "System A" },
         { role: "system", content: "System B" },
         { role: "user", content: "Find weather" },
-        { role: "tool", toolCallId: "toolu_1", content: "Sunny" },
       ],
       tools: [{ name: "weather", description: "Weather lookup", parameters: { type: "object", properties: {} } }],
     };
@@ -101,7 +100,6 @@ describe("Anthropic Messages adapter prototype", () => {
     assert.equal(body.system, "System A\n\nSystem B");
     assert.deepEqual(body.messages, [
       { role: "user", content: "Find weather" },
-      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_1", content: "Sunny" }] },
     ]);
     assert.deepEqual(body.tools, [{
       name: "weather",
@@ -249,6 +247,22 @@ describe("Anthropic Messages adapter prototype", () => {
       assert.ok(error.message.includes("[redacted]"));
       return true;
     });
+  });
+
+  it("rejects prior tool-result history that provider@1.1.0 cannot represent", async () => {
+    let calls = 0;
+    const adapter = await makeAdapter(async () => {
+      calls += 1;
+      return new Response("{}", { status: 200 });
+    });
+    await assert.rejects(adapter.invoke!({
+      ...REQUEST,
+      messages: [
+        { role: "assistant", content: "I will call a tool." },
+        { role: "tool", toolCallId: "toolu_1", content: "result" },
+      ],
+    }), /cannot represent prior assistant tool_use history/);
+    assert.equal(calls, 0);
   });
 
   it("rejects unsupported image and file input before network dispatch", async () => {
