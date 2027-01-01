@@ -267,6 +267,13 @@ describe("Wave 02-E additive-only public API vs Wave 02-D baseline (7d8dacd)", (
     const expectedFiles = [
       ...Object.keys(WAVE_02D_BASELINE_EXPORTS),
       ...Object.keys(WAVE_02E_NEW_EXPORTS),
+      // P04 Bridge v0.1 standalone MCP relay modules
+      "packages/cli/src/bridge/config.ts",
+      "packages/cli/src/bridge/main.ts",
+      "packages/cli/src/bridge/mcp.ts",
+      "packages/cli/src/bridge/opencode.ts",
+      "packages/cli/src/bridge/server.ts",
+      "packages/cli/src/bridge/tasks.ts",
       "packages/cli/src/providers/anthropic-messages-provider.ts",
     ].sort();
     assert.deepEqual(relativeFiles, expectedFiles, "packages/*/src file set = 42 baseline + Wave 02-E + Wave 03 modules");
@@ -424,7 +431,7 @@ describe("Wave 02-E dependency direction and cycle guards", () => {
       await collectTs(join(repoRoot, "packages", pkg, "src"), files);
     }
     const posixFiles = files.map((file) => toPosix(relative(repoRoot, file))).sort();
-    assert.equal(posixFiles.length, 57, "existing source baseline plus one isolated Anthropic adapter prototype module");
+    assert.equal(posixFiles.length, 63, "existing source baseline plus isolated Anthropic prototype and P04 Bridge v0.1 modules");
     const fileSet = new Set(posixFiles);
     const graph = new Map<string, string[]>();
 

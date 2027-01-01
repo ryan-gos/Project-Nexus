@@ -18,6 +18,8 @@ const PROCESS_ENV_ALLOWED = new Set([
   "packages/infrastructure/src/config-store.ts",
   "packages/core/src/config.ts",
   "packages/core/src/config-service.ts",
+  // Standalone bridge entrypoint: one-time env read; all validation is in parseBridgeConfig.
+  "packages/cli/src/bridge/main.ts",
 ]);
 
 const violations = [];

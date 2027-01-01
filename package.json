@@ -20,6 +20,8 @@
     "format:check": "node scripts/format.mjs --check",
     "test": "node scripts/test.mjs",
     "verify": "npm run format:check && npm run lint && npm run build && npm run typecheck && npm test",
+    "bridge": "node packages/cli/dist/bridge/main.js",
+    "bridge:check": "node packages/cli/dist/bridge/main.js --check",
     "nexus": "node packages/cli/dist/main.js"
   },
   "devDependencies": {
