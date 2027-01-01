@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import type { Logger, ProviderContext, ProviderRequest, ProviderStreamEvent } from "@nexus/contracts";
+import { ProviderError, type Logger, type ProviderContext, type ProviderRequest, type ProviderStreamEvent } from "@nexus/contracts";
 import { ConfigService, EventBus } from "@nexus/core";
 import { createLogger } from "@nexus/infrastructure";
-import { ProviderError } from "@nexus/contracts";
 import { createAnthropicMessagesProviderFactory } from "../dist/providers/anthropic-messages-provider.js";
 
 const PROVIDER_ID = "anthropic.messages";
@@ -90,10 +89,6 @@ describe("Anthropic Messages adapter edge-case regression tests", () => {
 
   it("redacts API keys even when HTTP error JSON encodes characters as unicode escapes", async () => {
     const apiKey = "secret-fixture-key";
-    const adapter = await makeAdapter(async () => new Response(
-      '{"type":"error","error":{"message":"invalid secret\\u002dfixture-key"}}',
-      { status: 401, statusText: "Unauthorized" },
-    ));
     // The key is supplied to the adapter so the redactor can protect it.
     const secured = await createAnthropicMessagesProviderFactory({
       baseUrl: "https://anthropic.fixture.invalid/v1",
@@ -103,7 +98,6 @@ describe("Anthropic Messages adapter edge-case regression tests", () => {
         { status: 401, statusText: "Unauthorized" },
       ),
     }).create({}, makeContext());
-    void adapter;
     await assert.rejects(secured.invoke!(REQUEST), (error: unknown) => {
       assert.ok(error instanceof ProviderError);
       assert.equal(error.message.includes(apiKey), false);
