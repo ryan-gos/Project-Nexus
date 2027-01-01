@@ -288,6 +288,11 @@ describe("P04 Bridge v0.1 MCP Streamable HTTP wire responses", () => {
       assert.equal(deniedTool.status, 200);
       assert.equal((deniedTool.json?.["result"] as Record<string, unknown>)?.["isError"], true);
 
+      const unknownTool = await wire(port, JSON.stringify({ jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "not_a_real_tool", arguments: {} } }));
+      assert.equal(unknownTool.status, 200);
+      assert.equal(unknownTool.json?.["result"], undefined);
+      assert.equal((unknownTool.json?.["error"] as Record<string, unknown>)?.["code"], -32600);
+
       const dispatchDisabled = await startBridge({
         config: parseBridgeConfig({
           ...baseEnv(),
