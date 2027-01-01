@@ -80,6 +80,34 @@ function redact(value: string, apiKey?: string): string {
   return result;
 }
 
+async function readBoundedErrorBody(response: Response, apiKey?: string): Promise<string> {
+  const reader = response.body?.getReader();
+  if (reader === undefined) return "";
+  const decoder = new TextDecoder();
+  let body = "";
+  let bytes = 0;
+  try {
+    while (bytes < MAX_ERROR_BYTES) {
+      const next = await reader.read();
+      if (next.done) break;
+      const remaining = MAX_ERROR_BYTES - bytes;
+      const chunk = next.value.subarray(0, remaining);
+      body += decoder.decode(chunk, { stream: true });
+      bytes += chunk.byteLength;
+      if (next.value.byteLength > remaining || bytes === MAX_ERROR_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+    }
+  } catch {
+    // Keep the bounded error detail already received; HTTP status remains authoritative.
+  } finally {
+    body += decoder.decode();
+    try { reader.releaseLock(); } catch { /* best-effort cleanup */ }
+  }
+  return redact(body, apiKey);
+}
+
 function resolveBaseUrl(options: AnthropicMessagesOptions): string {
   let url: URL;
   try {
@@ -136,6 +164,9 @@ function mapTools(request: ProviderRequest): JsonRecord[] | undefined {
 
 function requestBody(request: ProviderRequest, options: AnthropicMessagesOptions, stream: boolean): JsonRecord {
   const mapped = mapMessages(request);
+  if (mapped.messages.length === 0) {
+    throw providerError("Anthropic Messages requires at least one non-system message", "invalid-request");
+  }
   const body: JsonRecord = {
     model: request.model.modelId,
     max_tokens: options.maxTokens ?? DEFAULT_MAX_TOKENS,
@@ -217,10 +248,14 @@ function mapResponse(payload: unknown, requestedModel: string): ProviderResponse
     else if (entry.type === "tool_use") toolCalls.push(mapToolUse(entry));
     else throw providerError(`Anthropic response content block "${String(entry.type)}" is not representable by provider@1.1.0`);
   }
+  const finishReason = mapStopReason(payload.stop_reason);
+  if (toolCalls.length > 0 && finishReason !== "tool-calls") {
+    throw providerError("Anthropic returned tool_use blocks without stop_reason tool_use");
+  }
   const usage = toProviderUsage(mergeUsageParts({}, payload.usage));
   return {
     content,
-    finishReason: mapStopReason(payload.stop_reason),
+    finishReason,
     ...(toolCalls.length > 0 ? { toolCalls } : {}),
     ...(usage === undefined ? {} : { usage }),
     model: { providerId: PROVIDER_ID, modelId: isNonEmptyString(payload.model) ? payload.model : requestedModel },
@@ -249,15 +284,11 @@ async function fetchResponse(
       body: JSON.stringify(body),
     });
   } catch (cause) {
+    if (signal?.aborted) throw providerError("Anthropic Messages request was cancelled", "cancelled", cause);
     throw providerError("Anthropic Messages request failed", "provider-failed", cause);
   }
   if (!response.ok) {
-    let detail = response.statusText;
-    try {
-      detail = redact(await response.text(), options.apiKey) || detail;
-    } catch {
-      // Keep the authoritative HTTP status if the body cannot be read.
-    }
+    const detail = (await readBoundedErrorBody(response, options.apiKey)) || response.statusText;
     throw providerError(`Anthropic Messages request failed with HTTP ${response.status}: ${detail}`, "provider-failed", undefined, response.status);
   }
   return response;
@@ -273,6 +304,7 @@ function parseEventData(data: string): unknown {
 
 interface TextBlock {
   kind: "text";
+  stopped: boolean;
 }
 interface ToolBlock {
   kind: "tool";
@@ -286,6 +318,9 @@ type ContentBlock = TextBlock | ToolBlock;
 
 function parseToolInput(block: ToolBlock): JsonRecord {
   if (block.partialJson.length === 0) return block.initialInput;
+  if (Object.keys(block.initialInput).length > 0) {
+    throw providerError("Anthropic tool_use mixed initial input with input_json_delta fragments");
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(block.partialJson) as unknown;
@@ -325,6 +360,7 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
       let messageStopped = false;
       let finishReason: ProviderFinishReason = "unknown";
       let usageParts: AnthropicUsageParts = {};
+      let responseModel = request.model.modelId;
       let content = "";
       const abort = (): void => { void reader.cancel(callOptions?.signal?.reason).catch(() => undefined); };
       callOptions?.signal?.addEventListener("abort", abort, { once: true });
@@ -353,7 +389,9 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
           if (started || !isRecord(payload.message)) throw providerError("Anthropic stream has an invalid message_start");
           started = true;
           usageParts = mergeUsageParts(usageParts, payload.message.usage);
-          yield { type: "start", model: { providerId: PROVIDER_ID, modelId: request.model.modelId } };
+          const actualModel = isNonEmptyString(payload.message.model) ? payload.message.model : request.model.modelId;
+          responseModel = actualModel;
+          yield { type: "start", model: { providerId: PROVIDER_ID, modelId: actualModel } };
           return;
         }
         if (!started) throw providerError(`Anthropic event "${name}" arrived before message_start`);
@@ -365,7 +403,7 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
           }
           if (block.type === "text") {
             if (typeof block.text !== "string") throw providerError("Anthropic text block is malformed");
-            blocks.set(index, { kind: "text" });
+            blocks.set(index, { kind: "text", stopped: false });
             if (block.text.length > 0) {
               content += block.text;
               yield { type: "delta", text: block.text };
@@ -389,6 +427,7 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
         if (name === "content_block_delta") {
           const block = blocks.get(payload.index as number);
           if (block === undefined || !isRecord(payload.delta)) throw providerError("Anthropic content_block_delta references an unknown block");
+          if (block.stopped) throw providerError("Anthropic content_block_delta arrived after content_block_stop");
           if (block.kind === "text" && payload.delta.type === "text_delta" && typeof payload.delta.text === "string") {
             content += payload.delta.text;
             if (payload.delta.text.length > 0) yield { type: "delta", text: payload.delta.text };
@@ -403,9 +442,10 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
           const index = payload.index;
           const block = typeof index === "number" ? blocks.get(index) : undefined;
           if (block === undefined) throw providerError("Anthropic content_block_stop references an unknown block");
+          if (block.stopped) throw providerError("Anthropic content block stopped more than once");
+          if (payload.incomplete === true) throw providerError("Anthropic resumable incomplete content blocks are not supported by this prototype");
+          block.stopped = true;
           if (block.kind === "tool") {
-            if (block.stopped) throw providerError("Anthropic tool block stopped more than once");
-            block.stopped = true;
             toolCalls.push({ id: block.id, name: block.name, arguments: parseToolInput(block) });
           }
           return;
@@ -422,7 +462,7 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
         if (name === "message_stop") {
           if (messageStopped || !messageDeltaSeen) throw providerError("Anthropic message_stop arrived without a final message_delta");
           for (const block of blocks.values()) {
-            if (block.kind === "tool" && !block.stopped) throw providerError("Anthropic stream ended with an incomplete tool_use block");
+            if (!block.stopped) throw providerError("Anthropic message_stop arrived before a content_block_stop");
           }
           if (toolCalls.length > 0 && finishReason !== "tool-calls") {
             throw providerError("Anthropic emitted tool_use blocks without stop_reason tool_use");
@@ -436,7 +476,7 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
               finishReason,
               ...(toolCalls.length > 0 ? { toolCalls } : {}),
               ...(toProviderUsage(usageParts) === undefined ? {} : { usage: toProviderUsage(usageParts) }),
-              model: { providerId: PROVIDER_ID, modelId: request.model.modelId },
+              model: { providerId: PROVIDER_ID, modelId: responseModel },
             },
           };
         }
