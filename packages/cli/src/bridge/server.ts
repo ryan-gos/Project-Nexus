@@ -74,6 +74,15 @@ export async function startBridge(options: BridgeServerOptions): Promise<BridgeS
     client,
     projectRoot: config.projectRoot,
     logger,
+    maxActiveTasks: config.maxActiveTasks,
+    maxActiveTasksPerSession: config.maxActiveTasksPerSession,
+    maxTaskAgeMs: config.maxTaskAgeMs,
+    maxRefreshConcurrency: config.maxRefreshConcurrency,
+    idempotencyTtlMs: config.idempotencyTtlMs,
+    pollFailureBaseMs: config.pollFailureBaseMs,
+    pollFailureMaxMs: config.pollFailureMaxMs,
+    cancelTimeoutMs: config.cancelTimeoutMs,
+    messagePageSize: config.messagePageSize,
   });
   const mcp = new McpServer({ client, tracker, config, logger });
 

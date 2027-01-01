@@ -28,6 +28,17 @@ export interface BridgeConfig {
   readonly toolAllowlist: readonly BridgeToolName[];
   readonly enableTaskDispatch: boolean;
   readonly logLevel: LogLevel;
+  readonly maxActiveTasks: number;
+  readonly maxActiveTasksPerSession: number;
+  readonly maxTaskAgeMs: number;
+  readonly maxRefreshConcurrency: number;
+  readonly idempotencyTtlMs: number;
+  readonly pollFailureBaseMs: number;
+  readonly pollFailureMaxMs: number;
+  readonly cancelTimeoutMs: number;
+  readonly messagePageSize: number;
+  readonly maxConcurrentRequests: number;
+  readonly maxRequestsPerMinute: number;
 }
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
@@ -61,7 +72,24 @@ function loopbackHostname(hostname: string): boolean {
   return LOOPBACK_HOSTS.has(normalized);
 }
 
+export const MIN_NODE_MAJOR = 24;
+
+export function assertNodeVersion(version: string = process.versions.node): void {
+  const major = Number.parseInt(version.split(".")[0] ?? "", 10);
+  if (!Number.isInteger(major) || major < MIN_NODE_MAJOR) {
+    throw new ConfigError(`Node.js ${MIN_NODE_MAJOR}.0.0 or later is required; found ${version}`);
+  }
+}
+
+function booleanFlag(env: Record<string, string | undefined>, key: string, fallback: boolean): boolean {
+  const raw = optional(env, key, fallback ? "true" : "false");
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  throw new ConfigError(`${key} must be exactly "true" or "false"`);
+}
+
 export function parseBridgeConfig(env: Record<string, string | undefined>): BridgeConfig {
+  assertNodeVersion();
   const token = required(env, "BRIDGE_TOKEN");
   if (token.length < 32) {
     throw new ConfigError("BRIDGE_TOKEN must be at least 32 characters");
@@ -108,10 +136,33 @@ export function parseBridgeConfig(env: Record<string, string | undefined>): Brid
     throw new ConfigError("Unknown tool(s) in BRIDGE_TOOL_ALLOWLIST: " + unknown.join(", "));
   }
 
-  const enableTaskDispatch = optional(env, "BRIDGE_ENABLE_TASK_DISPATCH", "false") === "true";
+  const enableTaskDispatch = booleanFlag(env, "BRIDGE_ENABLE_TASK_DISPATCH", false);
   const logLevel = optional(env, "BRIDGE_LOG_LEVEL", "info") as LogLevel;
   if (!LOG_LEVELS.has(logLevel)) {
     throw new ConfigError("BRIDGE_LOG_LEVEL is invalid");
+  }
+
+  const maxTasks = integer(env, "BRIDGE_MAX_TASKS", 500, 1, 100_000);
+  const maxActiveTasks = integer(env, "BRIDGE_MAX_ACTIVE_TASKS", 8, 1, 10_000);
+  const maxActiveTasksPerSession = integer(env, "BRIDGE_MAX_ACTIVE_TASKS_PER_SESSION", 1, 1, 10_000);
+  const maxTaskAgeMs = integer(env, "BRIDGE_MAX_TASK_AGE_MS", 24 * 60 * 60 * 1000, 60_000, 30 * 24 * 60 * 60 * 1000);
+  const maxRefreshConcurrency = integer(env, "BRIDGE_MAX_REFRESH_CONCURRENCY", 4, 1, 64);
+  const idempotencyTtlMs = integer(env, "BRIDGE_IDEMPOTENCY_TTL_MS", 24 * 60 * 60 * 1000, 60_000, 30 * 24 * 60 * 60 * 1000);
+  const pollFailureBaseMs = integer(env, "BRIDGE_POLL_FAILURE_BASE_MS", 2_000, 100, 60_000);
+  const pollFailureMaxMs = integer(env, "BRIDGE_POLL_FAILURE_MAX_MS", 30_000, 1_000, 300_000);
+  const cancelTimeoutMs = integer(env, "BRIDGE_CANCEL_TIMEOUT_MS", 10_000, 100, 60_000);
+  const messagePageSize = integer(env, "BRIDGE_MESSAGE_PAGE_SIZE", 200, 1, 1000);
+  const maxConcurrentRequests = integer(env, "BRIDGE_MAX_CONCURRENT_REQUESTS", 100, 1, 10_000);
+  const maxRequestsPerMinute = integer(env, "BRIDGE_MAX_REQUESTS_PER_MINUTE", 600, 1, 100_000);
+
+  if (maxTasks < maxActiveTasks) {
+    throw new ConfigError("BRIDGE_MAX_TASKS must be greater than or equal to BRIDGE_MAX_ACTIVE_TASKS");
+  }
+  if (maxActiveTasksPerSession > maxActiveTasks) {
+    throw new ConfigError("BRIDGE_MAX_ACTIVE_TASKS_PER_SESSION must not exceed BRIDGE_MAX_ACTIVE_TASKS");
+  }
+  if (pollFailureMaxMs < pollFailureBaseMs) {
+    throw new ConfigError("BRIDGE_POLL_FAILURE_MAX_MS must be greater than or equal to BRIDGE_POLL_FAILURE_BASE_MS");
   }
 
   return {
@@ -127,5 +178,16 @@ export function parseBridgeConfig(env: Record<string, string | undefined>): Brid
     toolAllowlist: toolAllowlist as readonly BridgeToolName[],
     enableTaskDispatch,
     logLevel,
+    maxActiveTasks,
+    maxActiveTasksPerSession,
+    maxTaskAgeMs,
+    maxRefreshConcurrency,
+    idempotencyTtlMs,
+    pollFailureBaseMs,
+    pollFailureMaxMs,
+    cancelTimeoutMs,
+    messagePageSize,
+    maxConcurrentRequests,
+    maxRequestsPerMinute,
   };
 }

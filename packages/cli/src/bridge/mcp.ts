@@ -5,7 +5,7 @@ import {
   type Logger,
 } from "@nexus/contracts";
 import { BRIDGE_TOOL_NAMES, type BridgeConfig } from "./config.js";
-import { extractAssistantText, isAllowedDirectory, safeSession, type OpencodeClient, type OpencodeMessage } from "./opencode.js";
+import { extractAssistantText, filterAllowedSessions, isAllowedDirectory, safeSession, type OpencodeClient, type OpencodeMessage } from "./opencode.js";
 import type { TaskRecord, TaskTracker } from "./tasks.js";
 
 export interface McpServerOptions {
@@ -210,7 +210,12 @@ export class McpServer {
       case "opencode_list_sessions": {
         const limit = intArg(args, "limit", 50, 1, 100);
         const sessions = await this.client.listSessions(this.config.projectRoot, limit);
-        return { sessions: sessions.map(safeSession), count: sessions.length };
+        const allowed = filterAllowedSessions(sessions, this.config.projectRoot);
+        return {
+          sessions: allowed.sessions.map((session) => safeSession(session, this.config.projectRoot)),
+          count: allowed.sessions.length,
+          skippedOutsideRoot: allowed.skippedOutsideRoot,
+        };
       }
       case "opencode_get_session": {
         const sessionId = textArg(args, "sessionId");
@@ -218,7 +223,7 @@ export class McpServer {
         if (!isAllowedDirectory(session, this.config.projectRoot)) {
           throw new ConflictError("Session is outside the configured project root");
         }
-        return safeSession(session);
+        return safeSession(session, this.config.projectRoot);
       }
       case "opencode_create_session": {
         const title = optionalString(args, "title");
@@ -227,7 +232,7 @@ export class McpServer {
           directory: this.config.projectRoot,
           permissions: [{ action: "*", resource: "*", effect: "deny" }],
         });
-        return safeSession(session);
+        return safeSession(session, this.config.projectRoot);
       }
       case "opencode_submit_task": {
         if (!this.config.enableTaskDispatch) {

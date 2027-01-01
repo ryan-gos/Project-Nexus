@@ -1,3 +1,5 @@
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   ConflictError,
   NotFoundError,
@@ -107,33 +109,26 @@ export class OpencodeClient {
       }
     }
 
-    let detail = text.slice(0, 1000);
-    try {
-      const parsed = JSON.parse(text) as { message?: string; _tag?: string };
-      if (typeof parsed.message === "string") detail = parsed.message;
-      else if (typeof parsed._tag === "string") detail = parsed._tag;
-    } catch {
-      // Keep the bounded raw detail when the body is not JSON.
-    }
+    // Never include upstream response bodies in bridge-visible errors.
     if (response.status === 404) {
       throw new NotFoundError("OpenCode resource was not found", {
         details: { status: response.status },
-        cause: new OpencodeError(detail, { status: response.status }),
+        cause: new OpencodeError("OpenCode request failed with status " + response.status, { status: response.status }),
       });
     }
     if (response.status === 409) {
       throw new ConflictError("OpenCode request conflicted", {
         details: { status: response.status },
-        cause: new OpencodeError(detail, { status: response.status }),
+        cause: new OpencodeError("OpenCode request failed with status " + response.status, { status: response.status }),
       });
     }
     if (response.status === 401 || response.status === 403) {
       throw new OpencodeError("OpenCode authentication or authorization failed", {
         status: response.status,
-        cause: new OpencodeError(detail, { status: response.status }),
+        cause: new OpencodeError("OpenCode request failed with status " + response.status, { status: response.status }),
       });
     }
-    throw new OpencodeError("OpenCode request failed with status " + response.status + ": " + detail, {
+    throw new OpencodeError("OpenCode request failed with status " + response.status, {
       status: response.status,
     });
   }
@@ -175,11 +170,22 @@ export class OpencodeClient {
     return response.data;
   }
 
-  async listMessages(sessionId: string, limit: number): Promise<OpencodeMessagePage> {
+  async listMessagesPage(
+    sessionId: string,
+    input: { limit: number; order?: "asc" | "desc"; cursor?: string },
+  ): Promise<OpencodeMessagePage> {
     const url = new URL("/api/session/" + encodeURIComponent(sessionId) + "/message", this.baseUrl + "/");
-    url.searchParams.set("order", "asc");
-    url.searchParams.set("limit", String(limit));
+    url.searchParams.set("limit", String(input.limit));
+    if (input.cursor !== undefined && input.cursor !== "") {
+      // Cursors are opaque and must not be combined with order.
+    } else if (input.order !== undefined) {
+      url.searchParams.set("order", input.order);
+    }
     return this.request<OpencodeMessagePage>("GET", url.pathname + url.search);
+  }
+
+  async listMessages(sessionId: string, limit: number): Promise<OpencodeMessagePage> {
+    return this.listMessagesPage(sessionId, { limit, order: "asc" });
   }
 
   async interrupt(sessionId: string): Promise<void> {
@@ -223,17 +229,38 @@ export function extractAssistantText(messages: readonly OpencodeMessage[]): stri
   return parts.join("\n").trim();
 }
 
-export function isAllowedDirectory(session: OpencodeSession, projectRoot: string): boolean {
-  return session.location.directory === projectRoot;
+export function canonicalizePath(value: string): string {
+  const resolved = resolve(value);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
 }
 
-export function safeSession(session: OpencodeSession): Record<string, unknown> {
-  return {
+export function isAllowedDirectory(session: OpencodeSession, projectRoot: string): boolean {
+  const sessionPath = canonicalizePath(session.location.directory);
+  const root = canonicalizePath(projectRoot);
+  if (process.platform === "win32") return sessionPath.toLowerCase() === root.toLowerCase();
+  return sessionPath === root;
+}
+
+export function filterAllowedSessions(
+  sessions: readonly OpencodeSession[],
+  projectRoot: string,
+): { sessions: OpencodeSession[]; skippedOutsideRoot: number } {
+  const allowed = sessions.filter((session) => isAllowedDirectory(session, projectRoot));
+  return { sessions: allowed, skippedOutsideRoot: sessions.length - allowed.length };
+}
+
+export function safeSession(session: OpencodeSession, projectRoot?: string): Record<string, unknown> {
+  const result: Record<string, unknown> = {
     id: session.id,
     title: session.title,
     outcome: session.outcome,
     projectID: session.projectID,
     time: session.time,
-    location: session.location,
   };
+  if (projectRoot !== undefined) result["projectRootAllowed"] = isAllowedDirectory(session, projectRoot);
+  return result;
 }

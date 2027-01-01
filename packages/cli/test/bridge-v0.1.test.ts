@@ -3,7 +3,17 @@ import { describe, it } from "node:test";
 import { type LogRecord } from "@nexus/contracts";
 import { createLogger } from "@nexus/infrastructure";
 import { parseBridgeConfig } from "../dist/bridge/config.js";
-import { OpencodeError, OpencodeClient } from "../dist/bridge/opencode.js";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  OpencodeClient,
+  OpencodeError,
+  canonicalizePath,
+  filterAllowedSessions,
+  isAllowedDirectory,
+  safeSession,
+} from "../dist/bridge/opencode.js";
 import { TaskTracker, correlateTaskResult } from "../dist/bridge/tasks.js";
 import { startBridge } from "../dist/bridge/server.js";
 
@@ -341,6 +351,358 @@ describe("P04 Bridge v0.1 MCP Streamable HTTP wire responses", () => {
       assert.equal(JSON.stringify(callResult).includes("top-secret-password"), false);
     } finally {
       await handle.close();
+      globalThis.fetch = originalFetch;
+    }
+  });
+});
+
+
+class FakeOpencodeClient {
+  private readonly messages = new Map<string, Array<Record<string, unknown>>>();
+  private readonly projectRoot: string;
+  private sequence = 0;
+  private clock = 1_000;
+  autoComplete = true;
+  waitResult = false;
+  interruptCompletes = true;
+  pageDelayMs = 0;
+  pageCalls = 0;
+  maxConcurrentPages = 0;
+  currentPages = 0;
+  gate: Promise<void> | undefined;
+  gateEntered: (() => void) | undefined;
+  releaseGate: (() => void) | undefined;
+
+  constructor(projectRoot: string) {
+    this.projectRoot = projectRoot;
+    this.messages.set("s1", []);
+    this.messages.set("s2", []);
+  }
+
+  private list(sessionId: string): Array<Record<string, unknown>> {
+    let value = this.messages.get(sessionId);
+    if (value === undefined) {
+      value = [];
+      this.messages.set(sessionId, value);
+    }
+    return value;
+  }
+
+  add(sessionId: string, message: Record<string, unknown>): void {
+    this.clock += 10;
+    this.list(sessionId).push({ time: { created: this.clock }, ...message });
+  }
+
+  async getSession(sessionId: string): Promise<unknown> {
+    return { id: sessionId, location: { directory: this.projectRoot }, permissions: [] };
+  }
+
+  async prompt(sessionId: string, text: string, _idempotencyId?: string): Promise<{ id: string }> {
+    this.sequence += 1;
+    const userId = `u_${this.sequence}`;
+    this.add(sessionId, { id: userId, type: "user", text });
+    if (this.autoComplete) {
+      this.add(sessionId, {
+        id: `a_${this.sequence}`,
+        type: "assistant",
+        finish: "stop",
+        content: [{ type: "text", text: `result-${userId}` }],
+      });
+      this.add(sessionId, { id: `i_${this.sequence}`, type: "idle", outcome: "succeeded" });
+    }
+    return { id: userId };
+  }
+
+  async listMessagesPage(
+    sessionId: string,
+    input: { limit: number; order?: "asc" | "desc"; cursor?: string },
+  ): Promise<{ data: unknown[]; cursor: { previous: string | null; next: string | null } }> {
+    this.pageCalls += 1;
+    this.currentPages += 1;
+    this.maxConcurrentPages = Math.max(this.maxConcurrentPages, this.currentPages);
+    try {
+      if (this.pageDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.pageDelayMs));
+      if (this.gate !== undefined) {
+        this.gateEntered?.();
+        await this.gate;
+      }
+      const ordered = [...this.list(sessionId)].sort((a, b) => {
+        const left = (a.time as { created: number }).created;
+        const right = (b.time as { created: number }).created;
+        return input.order === "desc" ? right - left : left - right;
+      });
+      const start = input.cursor === undefined ? 0 : Number(input.cursor);
+      const end = start + input.limit;
+      const data = ordered.slice(start, end);
+      return {
+        data,
+        cursor: { previous: start > 0 ? String(Math.max(0, start - input.limit)) : null, next: end < ordered.length ? String(end) : null },
+      };
+    } finally {
+      this.currentPages -= 1;
+    }
+  }
+
+  async wait(_sessionId: string, _timeoutMs: number): Promise<boolean> {
+    return this.waitResult;
+  }
+
+  async interrupt(sessionId: string): Promise<void> {
+    if (!this.interruptCompletes) return;
+    this.add(sessionId, {
+      id: `cancel_a_${this.sequence}`,
+      type: "assistant",
+      finish: "stop",
+      content: [{ type: "text", text: "cancelled" }],
+    });
+    this.add(sessionId, { id: `cancel_i_${this.sequence}`, type: "idle", outcome: "interrupted" });
+  }
+}
+
+describe("P04 Bridge v0.1 task lifecycle hardening", () => {
+  it("paginates messages and correlates only the target window", async () => {
+    const fake = new FakeOpencodeClient("/project");
+    const tracker = new TaskTracker({
+      client: fake as never,
+      projectRoot: "/project",
+      logger: silentLogger(),
+      messagePageSize: 2,
+    });
+    fake.add("s1", { id: "old_user", type: "user", text: "old" });
+    fake.add("s1", { id: "old_assistant", type: "assistant", finish: "stop", content: [{ type: "text", text: "old-result" }] });
+    fake.add("s1", { id: "old_idle", type: "idle", outcome: "succeeded" });
+
+    const task = await tracker.submit({ sessionId: "s1", text: "target" });
+    fake.add("s1", { id: "later_user", type: "user", text: "later" });
+    fake.add("s1", { id: "later_assistant", type: "assistant", finish: "stop", content: [{ type: "text", text: "later-result" }] });
+    fake.add("s1", { id: "later_idle", type: "idle", outcome: "succeeded" });
+
+    const result = await tracker.get(task.taskId);
+    assert.equal(result.status, "completed");
+    assert.equal(result.finalText, "result-u_1");
+    assert.ok(fake.pageCalls >= 2);
+  });
+
+  it("atomically rejects concurrent submits and idempotency-key bypass", async () => {
+    const fake = new FakeOpencodeClient("/project");
+    fake.autoComplete = false;
+    const tracker = new TaskTracker({ client: fake as never, projectRoot: "/project", logger: silentLogger() });
+    const first = await tracker.submit({ sessionId: "s1", text: "one" });
+    assert.equal(first.status, "queued");
+    await assert.rejects(tracker.submit({ sessionId: "s1", text: "two" }), /capacity exceeded/i);
+    await assert.rejects(tracker.submit({ sessionId: "s1", text: "two", idempotencyKey: "key-2" }), /capacity exceeded/i);
+  });
+
+  it("serializes refresh per task and never overlaps message pages", async () => {
+    const fake = new FakeOpencodeClient("/project");
+    fake.autoComplete = false;
+    fake.gate = new Promise<void>((resolve) => {
+      fake.releaseGate = resolve;
+    });
+    fake.gateEntered = () => undefined;
+    const tracker = new TaskTracker({ client: fake as never, projectRoot: "/project", logger: silentLogger() });
+    const task = await tracker.submit({ sessionId: "s1", text: "serial" });
+
+    const first = tracker.refresh(task);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(fake.pageCalls, 1);
+    const second = tracker.refresh(task);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(fake.pageCalls, 1);
+    fake.releaseGate?.();
+    const results = await Promise.all([first, second]);
+    assert.equal(results[0]?.status, "running");
+    assert.equal(results[1]?.status, "running");
+    assert.equal(fake.maxConcurrentPages, 1);
+  });
+
+  it("keeps terminal state immutable against an older snapshot", async () => {
+    const fake = new FakeOpencodeClient("/project");
+    const tracker = new TaskTracker({ client: fake as never, projectRoot: "/project", logger: silentLogger() });
+    const task = await tracker.submit({ sessionId: "s1", text: "terminal" });
+    const completed = await tracker.get(task.taskId);
+    assert.equal(completed.status, "completed");
+    const stale = { ...task, status: "queued" as const };
+    const refreshed = await tracker.refresh(stale);
+    assert.equal(refreshed.status, "completed");
+    assert.equal(refreshed.finalText, completed.finalText);
+  });
+
+  it("refuses cancellation when another task is active in the same session", async () => {
+    const fake = new FakeOpencodeClient("/project");
+    fake.autoComplete = false;
+    const tracker = new TaskTracker({
+      client: fake as never,
+      projectRoot: "/project",
+      logger: silentLogger(),
+      maxActiveTasksPerSession: 2,
+      cancelTimeoutMs: 300,
+    });
+    const first = await tracker.submit({ sessionId: "s1", text: "one" });
+    const second = await tracker.submit({ sessionId: "s1", text: "two" });
+    await assert.rejects(tracker.cancel(first.taskId), /other active task/i);
+    assert.equal(second.status, "queued");
+  });
+
+  it("cancels only after observing a terminal interrupted state", async () => {
+    const fake = new FakeOpencodeClient("/project");
+    fake.autoComplete = false;
+    const tracker = new TaskTracker({
+      client: fake as never,
+      projectRoot: "/project",
+      logger: silentLogger(),
+      cancelTimeoutMs: 800,
+    });
+    const task = await tracker.submit({ sessionId: "s1", text: "cancel-me" });
+    const cancelled = await tracker.cancel(task.taskId);
+    assert.equal(cancelled.status, "cancelled");
+    assert.ok(fake.pageCalls > 0);
+  });
+
+  it("returns unknown when cancellation completion is not observed", async () => {
+    const fake = new FakeOpencodeClient("/project");
+    fake.autoComplete = false;
+    fake.interruptCompletes = false;
+    const tracker = new TaskTracker({
+      client: fake as never,
+      projectRoot: "/project",
+      logger: silentLogger(),
+      cancelTimeoutMs: 250,
+    });
+    const task = await tracker.submit({ sessionId: "s1", text: "hang" });
+    const result = await tracker.cancel(task.taskId);
+    assert.equal(result.status, "unknown");
+    assert.match(result.error ?? "", /not observed/);
+    await assert.rejects(tracker.submit({ sessionId: "s1", text: "next" }), /capacity exceeded/i);
+  });
+
+  it("enforces global and per-session active capacities", async () => {
+    const fake = new FakeOpencodeClient("/project");
+    fake.autoComplete = false;
+    const tracker = new TaskTracker({
+      client: fake as never,
+      projectRoot: "/project",
+      logger: silentLogger(),
+      maxActiveTasks: 2,
+      maxActiveTasksPerSession: 2,
+    });
+    await tracker.submit({ sessionId: "s1", text: "one" });
+    await tracker.submit({ sessionId: "s2", text: "two" });
+    await assert.rejects(tracker.submit({ sessionId: "s3", text: "three" }), /global limit/i);
+  });
+
+  it("scopes idempotency keys per session and preserves terminal results", async () => {
+    const fake = new FakeOpencodeClient("/project");
+    const tracker = new TaskTracker({ client: fake as never, projectRoot: "/project", logger: silentLogger() });
+    const first = await tracker.submit({ sessionId: "s1", text: "same", idempotencyKey: "shared" });
+    const other = await tracker.submit({ sessionId: "s2", text: "same", idempotencyKey: "shared" });
+    assert.notEqual(first.taskId, other.taskId);
+    const replay = await tracker.submit({ sessionId: "s1", text: "same", idempotencyKey: "shared" });
+    assert.equal(replay.taskId, first.taskId);
+    await assert.rejects(tracker.submit({ sessionId: "s1", text: "changed", idempotencyKey: "shared" }), /reused with different/i);
+  });
+});
+
+describe("P04 Bridge v0.1 path and privacy", () => {
+  function tempProject(): { root: string; cleanup: () => void } {
+    const root = mkdtempSync(join(tmpdir(), "p04-root-"));
+    return { root, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  }
+
+  it("canonicalizes paths and rejects traversal", () => {
+    const { root, cleanup } = tempProject();
+    try {
+      const nested = join(root, "sub");
+      mkdirSync(nested);
+      assert.equal(isAllowedDirectory({ location: { directory: root } } as never, root), true);
+      assert.equal(isAllowedDirectory({ location: { directory: join(root, "sub", "..") } } as never, root), true);
+      assert.equal(isAllowedDirectory({ location: { directory: nested } } as never, root), false);
+      assert.equal(isAllowedDirectory({ location: { directory: join(root, "..", "etc") } } as never, root), false);
+      assert.equal(canonicalizePath(join(root, "sub", "..")), canonicalizePath(root));
+      if (process.platform === "win32") {
+        assert.equal(isAllowedDirectory({ location: { directory: root.toUpperCase() } } as never, root), true);
+      } else {
+        assert.equal(isAllowedDirectory({ location: { directory: root.toUpperCase() } } as never, root), false);
+      }
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("rejects symlinked sessions outside the project root", (t) => {
+    const { root, cleanup } = tempProject();
+    const outside = mkdtempSync(join(tmpdir(), "p04-outside-"));
+    const link = join(root, "link");
+    try {
+      symlinkSync(outside, link, process.platform === "win32" ? "junction" : "dir");
+      assert.equal(isAllowedDirectory({ location: { directory: link } } as never, root), false);
+    } catch {
+      t.skip("symlink creation unavailable");
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+      cleanup();
+    }
+  });
+
+  it("safeSession omits absolute paths", () => {
+    const { root, cleanup } = tempProject();
+    try {
+      const session = {
+        id: "s1",
+        title: "t",
+        outcome: "succeeded",
+        projectID: "p",
+        time: { created: 1, updated: 1 },
+        location: { directory: root },
+      } as never;
+      const safe = safeSession(session, root);
+      assert.equal(safe["location"], undefined);
+      assert.equal(safe["projectRootAllowed"], true);
+      assert.equal(JSON.stringify(safe).includes(root), false);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it("filters listSessions results item by item", () => {
+    const { root, cleanup } = tempProject();
+    const outside = mkdtempSync(join(tmpdir(), "p04-outside-"));
+    try {
+      const filtered = filterAllowedSessions(
+        [
+          { location: { directory: root } },
+          { location: { directory: outside } },
+        ] as never,
+        root,
+      );
+      assert.equal(filtered.sessions.length, 1);
+      assert.equal(filtered.skippedOutsideRoot, 1);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+      cleanup();
+    }
+  });
+
+  it("does not leak upstream error detail", async () => {
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ message: "leak super-secret-token" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      })) as typeof fetch;
+    try {
+      const client = new OpencodeClient({
+        baseUrl: "http://127.0.0.1:4096",
+        username: "opencode",
+        password: "pw",
+        requestTimeoutMs: 1000,
+        logger: silentLogger(),
+      });
+      await assert.rejects(client.listSessions("/project", 10), (error: unknown) => {
+        assert.equal(String(error).includes("super-secret"), false);
+        return true;
+      });
+    } finally {
       globalThis.fetch = originalFetch;
     }
   });
