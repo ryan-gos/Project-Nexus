@@ -218,7 +218,7 @@ describe("Wave 04 additive API vs Wave 03 baseline (ddb17e7)", () => {
     }
   });
 
-  it("adds exactly the four Wave 04 modules with the expected named exports (51 files total)", async () => {
+  it("checks the four Wave 04 modules against the current source baseline", async () => {
     assert.equal(WAVE_04_NEW_EXPORTS["packages/core/src/sse.ts"]?.length, 6, "sse exports 6 symbols");
     assert.equal(
       WAVE_04_NEW_EXPORTS["packages/core/src/provider-conformance.ts"]?.length,
@@ -241,8 +241,8 @@ describe("Wave 04 additive API vs Wave 03 baseline (ddb17e7)", () => {
     }
 
     const sourceFiles = await allSourceFiles();
-    const expectedFiles = [...Object.keys(WAVE_03_BASELINE_EXPORTS), ...Object.keys(WAVE_04_NEW_EXPORTS)].sort();
-    assert.equal(sourceFiles.length, 56, "47 Wave 03 baseline files + 4 Wave 04 + 2 Wave 05 modules");
+    const expectedFiles = [...Object.keys(WAVE_03_BASELINE_EXPORTS), ...Object.keys(WAVE_04_NEW_EXPORTS), "packages/cli/src/providers/anthropic-messages-provider.ts"].sort();
+    assert.equal(sourceFiles.length, 57, "existing source baseline plus one isolated Anthropic adapter prototype module");
     assert.deepEqual(sourceFiles, expectedFiles, "packages/*/src file set = Wave 03 baseline + Wave 04 modules");
     const packageNames = (await readdir(join(repoRoot, "packages"), { withFileTypes: true }))
       .filter((entry) => entry.isDirectory())
@@ -404,7 +404,7 @@ describe("Wave 04 dependency direction and cycle guards", () => {
     }
   });
 
-  it("keeps the full 51-file packages/*/src import graph acyclic and one-way", async () => {
+  it("keeps the full packages/*/src import graph acyclic and one-way", async () => {
     const allowed: Record<string, readonly string[]> = {
       contracts: [],
       infrastructure: ["@nexus/contracts"],
@@ -412,7 +412,7 @@ describe("Wave 04 dependency direction and cycle guards", () => {
       cli: ["@nexus/contracts", "@nexus/infrastructure", "@nexus/core"],
     };
     const posixFiles = await allSourceFiles();
-    assert.equal(posixFiles.length, 56, "47 baseline + 4 Wave 04 + 2 Wave 05 modules");
+    assert.equal(posixFiles.length, 57, "existing source baseline plus one isolated Anthropic adapter prototype module");
     const fileSet = new Set(posixFiles);
     const graph = new Map<string, string[]>();
 

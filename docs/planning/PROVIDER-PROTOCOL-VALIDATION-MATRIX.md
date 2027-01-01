@@ -1,7 +1,7 @@
 # Provider protocol validation matrix
 
 - **Status:** Evidence and test-plan document; no contract decision accepted.
-- **Repository baseline:** `main` at `6c53c64572d19d27beec128b565da192daadf61d` (2027-01-01).
+- **Repository baseline:** `main` at `57e2af5f2dfeddc4bc2d6d7d882bc41a3cbd4d45` (2027-01-01).
 - **Decision:** `OPEN-PROVIDER-SCHEMA`.
 - **Scope:** Protocol characterization for OpenAI Chat Completions and Anthropic Messages, mapped against the existing Nexus `provider@1.1.0` boundary.
 - **Non-goal:** This document does not authorize a contract bump, a production Anthropic adapter, or a broad provider-runtime rewrite.
@@ -28,7 +28,7 @@ No live provider requests were made for this evaluation. CI must remain credenti
 | Vendor tests | `packages/cli/test/vendor-provider.test.ts` plus `packages/cli/test/provider-raw-wire-fixtures.test.ts` inject fake `fetch` responses and replay synthetic raw HTTP/SSE chunks through the real adapter; no provider credentials or live API are used. | Proves the request/response and raw-frame cases asserted by the current fixtures, not every compatible gateway or untested edge case. |
 | Normalized fixture provider | `packages/cli/src/providers/fixture-provider.ts` replays already-normalized `ProviderResponse` and `ProviderStreamEvent` values. | Useful for runtime/conformance tests, but it does not preserve raw vendor frames or prove protocol parsing. |
 | Conformance kit | `packages/core/src/provider-conformance.ts` validates the current adapter contract and terminal stream behavior. | Necessary baseline, but protocol-specific raw-frame assertions must live beside each wire decoder/adapter. |
-| Second protocol family | No Anthropic Messages adapter or raw Anthropic fixture suite is present in the repository at this baseline. | Anthropic is a documented comparison target only, not an implemented or tested Nexus integration. |
+| Anthropic Messages prototype | `packages/cli/src/providers/anthropic-messages-provider.ts` and `packages/cli/test/anthropic-messages-provider.test.ts` add an isolated `anthropic.messages` factory prototype. It is not re-exported or registered by default. | Synthetic adapter fixtures exercise request mapping, named SSE lifecycle, text/tool blocks, cumulative cache-aware usage, event/type matching, errors and explicit unsupported-content rejection. This is not production support or live integration. |
 
 ## 3. Protocol comparison
 
@@ -59,7 +59,7 @@ Observed protocol properties relevant to Nexus:
 - Usage appears at message level and may be cumulative across `message_delta` events. Prompt caching exposes separate cache-read and cache-creation input token counts; these must not be silently folded into or double-counted with ordinary input tokens.
 - The protocol documents in-stream error events and says new event types may be added; unknown event types must be handled gracefully.
 
-**Current Nexus mapping:** Not implemented. This comparison is Level A only. Do not describe the repository as supporting Anthropic Messages.
+**Current Nexus mapping:** An isolated prototype now exists, but it is not registered by default and is not production support. The implementation is limited by `provider@1.1.0`: it supports text input/output and new tool calls, but rejects image/file input, thinking and other non-text response blocks, and prior assistant tool-use history that the current message contract cannot represent. Synthetic fixtures provide Level B evidence for the asserted cases and adapter tests provide partial Level C evidence; there is no Level D live-provider evidence. Do not describe Nexus as generally supporting Anthropic Messages.
 
 ### 3.3 Important boundary: OpenAI Responses is not Chat Completions
 
@@ -86,7 +86,9 @@ The normalized `ProviderFixture` remains unsuitable for protocol validation. A s
 
 Current fixture coverage includes request dispatch, SSE frames split across transport chunks, usage-only final chunks, interleaved indexed tool-call fragments, finish-reason-plus-EOF without usage, malformed JSON rejection and explicit synthetic provenance. This is an initial Level B seam, not completion of the full matrix below.
 
-Remaining fixture-harness hardening includes a pinned fixture/schema revision, provenance URL/date fields, first-class expected-outcome metadata, and explicit secret-redaction assertions. Fixtures remain deterministic and network-free. Captured payloads must be minimized, sanitized and checked into tests only when redistribution is permitted.
+Remaining OpenAI fixture-harness hardening includes a pinned fixture/schema revision, provenance URL/date fields, first-class expected-outcome metadata, and explicit secret-redaction assertions. Fixtures remain deterministic and network-free. Captured payloads must be minimized, sanitized and checked into tests only when redistribution is permitted.
+
+The Anthropic prototype has a separate synthetic suite in `packages/cli/test/anthropic-messages-provider.test.ts`. It covers request headers/body mapping, named event and JSON `type` agreement, `message_start` through `message_stop`, ping and unknown events, text blocks, indexed `tool_use` JSON deltas parsed at block stop, stop-reason gating, cumulative usage/cache accounting, in-band errors, malformed/truncated streams, unsupported blocks and input rejection. It is synthetic protocol replay, not a captured provider transcript.
 
 ## 6. Required test matrix before accepting the decision
 
@@ -105,20 +107,23 @@ Remaining cases to add or explicitly confirm at raw-wire level:
 
 ### Anthropic Messages protocol characterization / future adapter
 
-Before claiming support, add raw-wire fixtures and tests for:
+The current isolated prototype is at `packages/cli/src/providers/anthropic-messages-provider.ts`, with synthetic tests at `packages/cli/test/anthropic-messages-provider.test.ts`. It is intentionally not registered by default.
 
-1. named SSE event and JSON `type` agreement, including mismatch rejection;
-2. message lifecycle, multiple content-block indexes, interleaving, and blocks delivered whole without deltas;
-3. text delta and tool-input partial JSON accumulation, malformed JSON and incomplete block;
-4. cumulative usage updates and cache-read/cache-creation token accounting without double counting;
-5. ping handling, unknown event handling, in-stream error and connection failure;
-6. `message_stop` completion versus truncated EOF; exactly one terminal result;
-7. mixed content preservation and explicit unsupported-block behavior;
-8. safe error projection and raw payload redaction.
+Covered in the prototype test suite: request/header mapping, named SSE event/type agreement, lifecycle and terminal handling, ping/unknown events, text deltas, indexed tool-use JSON accumulation and block-stop parsing, tool-use stop-reason gating, cumulative cache-aware usage, in-band errors, malformed/truncated streams, pending-read cancellation, reader failure, unsupported content rejection, bounded HTTP error-body reads and API-key redaction.
+
+Remaining before any production-support claim:
+
+1. out-of-order/missing lifecycle events and blocks delivered whole without deltas (interleaved indexes and duplicate block-stop rejection are now covered);
+2. resumable-message `incomplete: true` semantics (or explicitly keep resumable Messages unsupported);
+3. omitted usage fields across several cumulative updates, preserving cache counters exactly (explicit zero-valued usage is now covered);
+4. repeated-abort/cleanup behavior across supported runtimes (JSON Unicode-escaped API-key redaction is now covered);
+5. explicit handling for unsupported delta types, block types and prior tool history, including regression tests that prove rejection happens before network dispatch where possible;
+6. broader request parameter mapping and an explicit compatibility statement for the pinned Anthropic API version;
+7. any future live integration must be separately authorized and scoped to a named endpoint/model/date; it is not a CI requirement.
 
 ### Cross-adapter compatibility
 
-- Run the same normalized contract suite against the existing Echo, recorded-fixture and OpenAI-compatible adapters, then the future Anthropic adapter.
+- Run the same normalized contract suite against the existing Echo, recorded-fixture and OpenAI-compatible adapters, then the isolated Anthropic prototype; record any contract mismatch instead of weakening the suite.
 - Prove v1.1 adapter compatibility unchanged before any candidate additive contract is introduced.
 - Test old-only, candidate-new-only and mixed transitional adapter behavior before selecting a contract version.
 - Verify the provider contract dependency graph remains limited to shared contracts; no Agent, Session or vendor SDK dependency.
@@ -127,7 +132,7 @@ Before claiming support, add raw-wire fixtures and tests for:
 
 1. The current evidence supports keeping the existing OpenAI Chat Completions adapter on `provider@1.1.0`; it does not prove universal OpenAI-compatible gateway behavior.
 2. Anthropic Messages demonstrates materially different event framing, block identity, partial tool-input and usage semantics. The current contract cannot represent these losslessly.
-3. The additive-hybrid direction remains a candidate, but this document does not select it. The initial raw-wire fixture boundary is now in place; remaining OpenAI edge fixtures and a second-protocol adapter prototype are the next evidence-producing steps.
+3. The additive-hybrid direction remains a candidate, but this document does not select it. The OpenAI raw-wire fixture boundary and an isolated Anthropic Messages adapter prototype now exist; remaining protocol edge fixtures and cross-adapter conformance are the next evidence-producing steps.
 4. Do not accept `OPEN-PROVIDER-SCHEMA`, bump `provider@1.1.0`, or begin broad route/capability enforcement from this document alone.
 5. Keep OpenAI Responses as a separately tracked future protocol surface, not an implicit feature of the Chat Completions adapter.
 
