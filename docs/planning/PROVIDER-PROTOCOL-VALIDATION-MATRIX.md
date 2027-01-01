@@ -113,10 +113,10 @@ Covered in the prototype test suite: request/header mapping, named SSE event/typ
 
 Remaining before any production-support claim:
 
-1. multiple concurrent content-block indexes, out-of-order/duplicate/missing lifecycle events, and blocks delivered whole without deltas;
+1. out-of-order/missing lifecycle events and blocks delivered whole without deltas (interleaved indexes and duplicate block-stop rejection are now covered);
 2. resumable-message `incomplete: true` semantics (or explicitly keep resumable Messages unsupported);
-3. zero-valued and omitted usage fields across several cumulative updates, preserving cache counters exactly;
-4. JSON-escaped API-key redaction and repeated-abort/cleanup behavior across supported runtimes;
+3. omitted usage fields across several cumulative updates, preserving cache counters exactly (explicit zero-valued usage is now covered);
+4. repeated-abort/cleanup behavior across supported runtimes (JSON Unicode-escaped API-key redaction is now covered);
 5. explicit handling for unsupported delta types, block types and prior tool history, including regression tests that prove rejection happens before network dispatch where possible;
 6. broader request parameter mapping and an explicit compatibility statement for the pinned Anthropic API version;
 7. any future live integration must be separately authorized and scoped to a named endpoint/model/date; it is not a CI requirement.
