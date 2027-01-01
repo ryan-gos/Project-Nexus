@@ -4,7 +4,28 @@ import type { Logger, ProviderContext, ProviderRequest } from "@nexus/contracts"
 import { ConfigService, EventBus } from "@nexus/core";
 import { createLogger } from "@nexus/infrastructure";
 import { createVendorProviderFactory } from "../dist/providers/vendor-provider.js";
-import { createFixtureResponse, type RawWireFixture } from "./fixtures/provider-raw-wire.js";
+
+interface RawWireFixture {
+  protocol: "openai-chat-completions";
+  provenance: { kind: "synthetic"; source: string; note: string };
+  request: { method: "POST"; path: string; headers: Readonly<Record<string, string>>; body: Readonly<Record<string, unknown>> };
+  response: { status: number; statusText: string; headers: Readonly<Record<string, string>>; chunks: readonly string[] };
+}
+
+function createFixtureResponse(raw: RawWireFixture): Response {
+  const encoder = new TextEncoder();
+  const chunks = raw.response.chunks.map((chunk) => encoder.encode(chunk));
+  return new Response(new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(chunk);
+      controller.close();
+    },
+  }), {
+    status: raw.response.status,
+    statusText: raw.response.statusText,
+    headers: raw.response.headers,
+  });
+}
 
 const PROVIDER_ID = "vendor.openai-compatible";
 const REQUEST: ProviderRequest = {
