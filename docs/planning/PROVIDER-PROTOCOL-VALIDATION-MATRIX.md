@@ -113,18 +113,17 @@ Covered in the prototype test suite: request/header mapping, named SSE event/typ
 
 Remaining before any production-support claim:
 
-1. named SSE event and JSON `type` agreement, including mismatch rejection;
-2. message lifecycle, multiple content-block indexes, interleaving, and blocks delivered whole without deltas;
-3. text delta and tool-input partial JSON accumulation, malformed JSON and incomplete block;
-4. cumulative usage updates and cache-read/cache-creation token accounting without double counting;
-5. ping handling, unknown event handling, in-stream error and connection failure;
-6. `message_stop` completion versus truncated EOF; exactly one terminal result;
-7. mixed content preservation and explicit unsupported-block behavior;
-8. safe error projection and raw payload redaction.
+1. multiple concurrent content-block indexes, out-of-order/duplicate/missing lifecycle events, and blocks delivered whole without deltas;
+2. resumable-message `incomplete: true` semantics (or explicitly keep resumable Messages unsupported);
+3. zero-valued and omitted usage fields across several cumulative updates, preserving cache counters exactly;
+4. abort during a pending read, reader failure, bounded HTTP error-body consumption, and escaped-secret redaction;
+5. explicit handling for unsupported delta types, block types and prior tool history, including regression tests that prove rejection happens before network dispatch where possible;
+6. broader request parameter mapping and an explicit compatibility statement for the pinned Anthropic API version;
+7. any future live integration must be separately authorized and scoped to a named endpoint/model/date; it is not a CI requirement.
 
 ### Cross-adapter compatibility
 
-- Run the same normalized contract suite against the existing Echo, recorded-fixture and OpenAI-compatible adapters, then the future Anthropic adapter.
+- Run the same normalized contract suite against the existing Echo, recorded-fixture and OpenAI-compatible adapters, then the isolated Anthropic prototype; record any contract mismatch instead of weakening the suite.
 - Prove v1.1 adapter compatibility unchanged before any candidate additive contract is introduced.
 - Test old-only, candidate-new-only and mixed transitional adapter behavior before selecting a contract version.
 - Verify the provider contract dependency graph remains limited to shared contracts; no Agent, Session or vendor SDK dependency.
@@ -133,7 +132,7 @@ Remaining before any production-support claim:
 
 1. The current evidence supports keeping the existing OpenAI Chat Completions adapter on `provider@1.1.0`; it does not prove universal OpenAI-compatible gateway behavior.
 2. Anthropic Messages demonstrates materially different event framing, block identity, partial tool-input and usage semantics. The current contract cannot represent these losslessly.
-3. The additive-hybrid direction remains a candidate, but this document does not select it. The initial raw-wire fixture boundary is now in place; remaining OpenAI edge fixtures and a second-protocol adapter prototype are the next evidence-producing steps.
+3. The additive-hybrid direction remains a candidate, but this document does not select it. The OpenAI raw-wire fixture boundary and an isolated Anthropic Messages adapter prototype now exist; remaining protocol edge fixtures and cross-adapter conformance are the next evidence-producing steps.
 4. Do not accept `OPEN-PROVIDER-SCHEMA`, bump `provider@1.1.0`, or begin broad route/capability enforcement from this document alone.
 5. Keep OpenAI Responses as a separately tracked future protocol surface, not an implicit feature of the Chat Completions adapter.
 
