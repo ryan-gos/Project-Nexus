@@ -464,7 +464,7 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
       try {
         while (!messageStopped) {
           if (callOptions?.signal?.aborted) throw providerError("Anthropic Messages stream was cancelled", "cancelled");
-          let next: ReadableStreamReadResult<Uint8Array>;
+          let next;
           try {
             next = await reader.read();
           } catch (cause) {
