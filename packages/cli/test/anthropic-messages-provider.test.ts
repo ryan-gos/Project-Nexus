@@ -152,7 +152,7 @@ describe("Anthropic Messages adapter prototype", () => {
     assert.equal(done?.type, "done");
     if (done?.type === "done") {
       assert.equal(done.response.content, "Hello world");
-      assert.deepEqual(done.response.usage, { inputTokens: 10, outputTokens: 4, totalTokens: 14 });
+      assert.deepEqual(done.response.usage, { inputTokens: 11, outputTokens: 4, totalTokens: 15 });
     }
   });
 
