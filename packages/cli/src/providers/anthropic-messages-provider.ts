@@ -23,12 +23,17 @@ const DEFAULT_API_VERSION = "2023-06-01";
 const DEFAULT_MAX_TOKENS = 1024;
 const MAX_ERROR_BYTES = 8 * 1024;
 const MAX_SSE_EVENT_BYTES = 64 * 1024;
+const MAX_SSE_BUFFER_BYTES = 256 * 1024;
+const DEFAULT_HEALTH_TIMEOUT_MS = 10_000;
+const DEFAULT_TIMEOUT_MS = 120_000;
 
 export interface AnthropicMessagesOptions {
   baseUrl?: string;
   apiKey?: string;
   apiVersion?: string;
   maxTokens?: number;
+  timeoutMs?: number;
+  healthTimeoutMs?: number;
   fetch?: typeof fetch;
 }
 
@@ -66,22 +71,70 @@ function providerError(message: string, category = "provider-failed", cause?: un
   });
 }
 
+const JSON_SIMPLE_ESCAPES: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+
+interface DecodedUnit { unit: string; start: number; end: number }
+
+/** Decodes JSON/unicode escape sequences into UTF-16 code units with source spans (linear scan). */
+function decodeEscapedUnits(value: string): DecodedUnit[] {
+  const units: DecodedUnit[] = [];
+  let i = 0;
+  while (i < value.length) {
+    const ch = value.charAt(i);
+    if (ch === "\\" && i + 1 < value.length) {
+      const next = value.charAt(i + 1);
+      if (next === "u" && i + 6 <= value.length && /^[0-9a-fA-F]{4}$/.test(value.slice(i + 2, i + 6))) {
+        units.push({ unit: String.fromCharCode(parseInt(value.slice(i + 2, i + 6), 16)), start: i, end: i + 6 });
+        i += 6;
+        continue;
+      }
+      const simple = JSON_SIMPLE_ESCAPES[next];
+      if (simple !== undefined) {
+        units.push({ unit: simple, start: i, end: i + 2 });
+        i += 2;
+        continue;
+      }
+    }
+    units.push({ unit: ch, start: i, end: i + 1 });
+    i += 1;
+  }
+  return units;
+}
+
+/** Replaces every occurrence of apiKey encoded as literal, JSON-escaped or mixed \uXXXX units. Linear in body length. */
+function redactMixedEncodings(value: string, apiKey: string): string {
+  if (apiKey.length === 0 || value.length === 0) return value;
+  const units = decodeEscapedUnits(value);
+  let decoded = "";
+  for (const entry of units) decoded += entry.unit;
+  if (decoded.indexOf(apiKey) === -1) return value;
+  let result = "";
+  let last = 0;
+  let searchFrom = 0;
+  while (searchFrom <= decoded.length - apiKey.length) {
+    const found = decoded.indexOf(apiKey, searchFrom);
+    if (found === -1) break;
+    const start = units[found]!.start;
+    const end = units[found + apiKey.length - 1]!.end;
+    result += value.slice(last, start) + "[redacted]";
+    last = end;
+    searchFrom = found + apiKey.length;
+  }
+  result += value.slice(last);
+  return result;
+}
+
 function redact(value: string, apiKey?: string): string {
   let safe = value;
   if (apiKey) {
-    safe = safe.split(apiKey).join("[redacted]");
-    // Error bodies are retained as raw JSON text; redact unicode-escaped
-    // representations too, before any raw provider detail is exposed.
-    const escapedKey = apiKey
-      .split("")
-      .map((character) => {
-        const code = character.charCodeAt(0).toString(16).padStart(4, "0");
-        const literal = "\\u" + code;
-        const escaped = "\\\\u" + code;
-        return "(?:" + literal + "|" + escaped + ")";
-      })
-      .join("");
-    safe = safe.replace(new RegExp(escapedKey, "g"), "[redacted]");
+    const literalForms = new Set<string>([apiKey, JSON.stringify(apiKey).slice(1, -1)]);
+    const unicode = Array.from(apiKey, (character) => "\\u" + character.charCodeAt(0).toString(16).padStart(4, "0")).join("");
+    literalForms.add(unicode);
+    literalForms.add(JSON.stringify(unicode).slice(1, -1));
+    for (const form of [...literalForms].sort((a, b) => b.length - a.length)) {
+      if (form.length > 0) safe = safe.split(form).join("[redacted]");
+    }
+    safe = redactMixedEncodings(safe, apiKey);
   }
   const encoder = new TextEncoder();
   let result = "";
@@ -95,14 +148,20 @@ function redact(value: string, apiKey?: string): string {
   return result;
 }
 
-async function readBoundedErrorBody(response: Response, apiKey?: string): Promise<string> {
+async function readBoundedErrorBody(response: Response, apiKey?: string, signal?: AbortSignal): Promise<string> {
   const reader = response.body?.getReader();
   if (reader === undefined) return "";
   const decoder = new TextDecoder();
   let body = "";
   let bytes = 0;
+  const onAbort = (): void => { void reader.cancel(signal?.reason).catch(() => undefined); };
+  if (signal !== undefined) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
   try {
     while (bytes < MAX_ERROR_BYTES) {
+      if (signal?.aborted) break;
       const next = await reader.read();
       if (next.done) break;
       const remaining = MAX_ERROR_BYTES - bytes;
@@ -117,7 +176,9 @@ async function readBoundedErrorBody(response: Response, apiKey?: string): Promis
   } catch {
     // Keep the bounded error detail already received; HTTP status remains authoritative.
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     body += decoder.decode();
+    try { await reader.cancel(); } catch { /* best-effort cleanup */ }
     try { reader.releaseLock(); } catch { /* best-effort cleanup */ }
   }
   return redact(body, apiKey);
@@ -277,19 +338,34 @@ function mapResponse(payload: unknown, requestedModel: string): ProviderResponse
   };
 }
 
+interface RequestDeadline { signal: AbortSignal; cleanup(): void; timedOut(): boolean; }
+
+function createRequestDeadline(signal: AbortSignal | undefined, timeoutMs: number): RequestDeadline {
+  const controller = new AbortController();
+  let timedOut = false;
+  const abort = () => controller.abort(signal?.reason);
+  const timer = setTimeout(() => { if (controller.signal.aborted) return; timedOut = true; controller.abort(new DOMException("Timeout", "TimeoutError")); }, timeoutMs);
+  if (signal !== undefined) {
+    if (signal.aborted) abort();
+    else signal.addEventListener("abort", abort, { once: true });
+  }
+  return { signal: controller.signal, timedOut: () => timedOut, cleanup: () => { clearTimeout(timer); signal?.removeEventListener("abort", abort); } };
+}
+
 async function fetchResponse(
   options: AnthropicMessagesOptions,
   body: JsonRecord,
   signal?: AbortSignal,
-): Promise<Response> {
+): Promise<{ response: Response; deadline: RequestDeadline }> {
   const fetchFn = options.fetch ?? fetch;
   const base = resolveBaseUrl(options);
+  const deadline = createRequestDeadline(signal, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
   let response: Response;
   try {
     response = await fetchFn(`${base}/messages`, {
       method: "POST",
       redirect: "error",
-      signal,
+      signal: deadline.signal,
       headers: {
         "content-type": "application/json",
         "anthropic-version": options.apiVersion ?? DEFAULT_API_VERSION,
@@ -299,14 +375,21 @@ async function fetchResponse(
       body: JSON.stringify(body),
     });
   } catch (cause) {
+    deadline.cleanup();
+    if (deadline.timedOut()) throw new ProviderError("Anthropic Messages request timed out", { cause, retryable: true, details: { category: "timeout", providerId: PROVIDER_ID } });
     if (signal?.aborted) throw providerError("Anthropic Messages request was cancelled", "cancelled", cause);
     throw providerError("Anthropic Messages request failed", "provider-failed", cause);
   }
   if (!response.ok) {
-    const detail = (await readBoundedErrorBody(response, options.apiKey)) || response.statusText;
+    const detail = (await readBoundedErrorBody(response, options.apiKey, deadline.signal)) || response.statusText;
+    deadline.cleanup();
+    if (deadline.timedOut()) {
+      throw new ProviderError("Anthropic Messages request timed out", { retryable: true, details: { category: "timeout", providerId: PROVIDER_ID } });
+    }
+    if (signal?.aborted) throw providerError("Anthropic Messages request was cancelled", "cancelled");
     throw providerError(`Anthropic Messages request failed with HTTP ${response.status}: ${detail}`, "provider-failed", undefined, response.status);
   }
-  return response;
+  return { response, deadline };
 }
 
 function parseEventData(data: string): unknown {
@@ -346,27 +429,62 @@ function parseToolInput(block: ToolBlock): JsonRecord {
   return parsed;
 }
 
+async function readResponseJson(response: Response, deadline: RequestDeadline): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (reader === undefined) return response.json();
+  const decoder = new TextDecoder();
+  let text = "";
+  const onAbort = (): void => { void reader.cancel(deadline.signal.reason).catch(() => undefined); };
+  deadline.signal.addEventListener("abort", onAbort, { once: true });
+  try {
+    for (;;) {
+      if (deadline.signal.aborted) break;
+      const next = await reader.read();
+      if (next.done) break;
+      text += decoder.decode(next.value, { stream: true });
+    }
+    text += decoder.decode();
+  } finally {
+    deadline.signal.removeEventListener("abort", onAbort);
+    try { await reader.cancel(); } catch { /* best-effort */ }
+    try { reader.releaseLock(); } catch { /* already released */ }
+  }
+  if (deadline.signal.aborted) throw providerError("Anthropic Messages request was aborted", "cancelled", deadline.signal.reason);
+  return JSON.parse(text) as unknown;
+}
+
 function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdapter {
   return {
     descriptor: anthropicMessagesDescriptor,
     async invoke(request: ProviderRequest, callOptions?: ProviderInvokeOptions): Promise<ProviderResponse> {
-      const response = await fetchResponse(options, requestBody(request, options, false), callOptions?.signal);
+      const { response, deadline } = await fetchResponse(options, requestBody(request, options, false), callOptions?.signal);
       let payload: unknown;
       try {
-        payload = await response.json();
-      } catch (cause) {
-        throw providerError("Anthropic Messages returned invalid JSON", "provider-failed", cause);
+        try {
+          payload = await readResponseJson(response, deadline);
+        } catch (cause) {
+          if (deadline.timedOut()) {
+            throw new ProviderError("Anthropic Messages request timed out", { cause, retryable: true, details: { category: "timeout", providerId: PROVIDER_ID } });
+          }
+          if (callOptions?.signal?.aborted) {
+            throw providerError("Anthropic Messages request was cancelled", "cancelled", cause);
+          }
+          throw providerError("Anthropic Messages returned invalid JSON", "provider-failed", cause);
+        }
+        return mapResponse(payload, request.model.modelId);
+      } finally {
+        deadline.cleanup();
       }
-      return mapResponse(payload, request.model.modelId);
     },
     async *stream(request: ProviderRequest, callOptions?: ProviderInvokeOptions): AsyncIterable<ProviderStreamEvent> {
-      const response = await fetchResponse(options, requestBody(request, options, true), callOptions?.signal);
-      if (response.body === null) throw providerError("Anthropic Messages stream response has no body");
+      const { response, deadline } = await fetchResponse(options, requestBody(request, options, true), callOptions?.signal);
+      if (response.body === null) { deadline.cleanup(); throw providerError("Anthropic Messages stream response has no body"); }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       const blocks = new Map<number, ContentBlock>();
-      const toolCalls: ToolCall[] = [];
+      const toolCallsByIndex = new Map<number, ToolCall>();
       let buffer = "";
+      let bufferBytes = 0;
       let eventName = "";
       let dataLines: string[] = [];
       let eventBytes = 0;
@@ -376,9 +494,10 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
       let finishReason: ProviderFinishReason = "unknown";
       let usageParts: AnthropicUsageParts = {};
       let responseModel = request.model.modelId;
-      let content = "";
-      const abort = (): void => { void reader.cancel(callOptions?.signal?.reason).catch(() => undefined); };
+      const textByIndex = new Map<number, string>();
+      const abort = (): void => { void reader.cancel(callOptions?.signal?.reason ?? deadline.signal.reason).catch(() => undefined); };
       callOptions?.signal?.addEventListener("abort", abort, { once: true });
+      deadline.signal.addEventListener("abort", abort, { once: true });
 
       function* dispatch(): Generator<ProviderStreamEvent> {
         if (dataLines.length === 0 && eventName === "") return;
@@ -420,11 +539,14 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
             if (typeof block.text !== "string") throw providerError("Anthropic text block is malformed");
             blocks.set(index, { kind: "text", stopped: false });
             if (block.text.length > 0) {
-              content += block.text;
+              textByIndex.set(index, (textByIndex.get(index) ?? "") + block.text);
               yield { type: "delta", text: block.text };
             }
           } else if (block.type === "tool_use") {
             if (!isNonEmptyString(block.id) || !isNonEmptyString(block.name)) throw providerError("Anthropic tool_use block is missing id or name");
+            if (block.input !== undefined && !isRecord(block.input)) {
+              throw providerError("Anthropic tool_use block input must be a JSON object", "invalid-request");
+            }
             const initialInput = isRecord(block.input) ? block.input : {};
             blocks.set(index, {
               kind: "tool",
@@ -444,7 +566,8 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
           if (block === undefined || !isRecord(payload.delta)) throw providerError("Anthropic content_block_delta references an unknown block");
           if (block.stopped) throw providerError("Anthropic content_block_delta arrived after content_block_stop");
           if (block.kind === "text" && payload.delta.type === "text_delta" && typeof payload.delta.text === "string") {
-            content += payload.delta.text;
+            const textIndex = payload.index as number;
+            textByIndex.set(textIndex, (textByIndex.get(textIndex) ?? "") + payload.delta.text);
             if (payload.delta.text.length > 0) yield { type: "delta", text: payload.delta.text };
           } else if (block.kind === "tool" && payload.delta.type === "input_json_delta" && typeof payload.delta.partial_json === "string") {
             block.partialJson += payload.delta.partial_json;
@@ -461,14 +584,17 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
           if (payload.incomplete === true) throw providerError("Anthropic resumable incomplete content blocks are not supported by this prototype");
           block.stopped = true;
           if (block.kind === "tool") {
-            toolCalls.push({ id: block.id, name: block.name, arguments: parseToolInput(block) });
+            toolCallsByIndex.set(index as number, { id: block.id, name: block.name, arguments: parseToolInput(block) });
           }
           return;
         }
         if (name === "message_delta") {
           if (!isRecord(payload.delta)) throw providerError("Anthropic message_delta is malformed");
           messageDeltaSeen = true;
-          finishReason = mapStopReason(payload.delta.stop_reason);
+          if (payload.delta.stop_reason !== undefined) {
+            const mapped = mapStopReason(payload.delta.stop_reason);
+            if (mapped !== "unknown") finishReason = mapped;
+          }
           // Anthropic usage values are cumulative. Update only fields actually
           // present, retaining cache counters omitted from later message_delta events.
           usageParts = mergeUsageParts(usageParts, payload.usage);
@@ -479,17 +605,18 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
           for (const block of blocks.values()) {
             if (!block.stopped) throw providerError("Anthropic message_stop arrived before a content_block_stop");
           }
-          if (toolCalls.length > 0 && finishReason !== "tool-calls") {
+          const sortedToolCalls = [...toolCallsByIndex.entries()].sort(([a],[b]) => a - b).map(([, call]) => call);
+          if (sortedToolCalls.length > 0 && finishReason !== "tool-calls") {
             throw providerError("Anthropic emitted tool_use blocks without stop_reason tool_use");
           }
           messageStopped = true;
-          for (const toolCall of toolCalls) yield { type: "tool-call", toolCall };
+          for (const toolCall of sortedToolCalls) yield { type: "tool-call", toolCall };
           yield {
             type: "done",
             response: {
-              content,
+              content: [...textByIndex.entries()].sort(([a],[b]) => a - b).map(([, text]) => text).join(""),
               finishReason,
-              ...(toolCalls.length > 0 ? { toolCalls } : {}),
+              ...(sortedToolCalls.length > 0 ? { toolCalls: sortedToolCalls } : {}),
               ...(toProviderUsage(usageParts) === undefined ? {} : { usage: toProviderUsage(usageParts) }),
               model: { providerId: PROVIDER_ID, modelId: responseModel },
             },
@@ -522,15 +649,20 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
           try {
             next = await reader.read();
           } catch (cause) {
+            if (deadline.timedOut()) throw new ProviderError("Anthropic Messages stream timed out", { cause, retryable: true, details: { category: "timeout", providerId: PROVIDER_ID } });
             if (callOptions?.signal?.aborted) throw providerError("Anthropic Messages stream was cancelled", "cancelled", cause);
             throw providerError("Anthropic Messages stream read failed", "provider-failed", cause);
           }
+          if (deadline.timedOut()) throw new ProviderError("Anthropic Messages stream timed out", { retryable: true, details: { category: "timeout", providerId: PROVIDER_ID } });
           if (callOptions?.signal?.aborted) throw providerError("Anthropic Messages stream was cancelled", "cancelled");
           buffer += decoder.decode(next.value ?? new Uint8Array(), { stream: !next.done });
+          bufferBytes = new TextEncoder().encode(buffer).byteLength;
+          if (bufferBytes > MAX_SSE_BUFFER_BYTES) throw providerError("Anthropic SSE decoder buffer exceeded the size limit");
           let newline: number;
           while ((newline = buffer.indexOf("\n")) !== -1) {
             const line = buffer.slice(0, newline).replace(/\r$/, "");
             buffer = buffer.slice(newline + 1);
+            bufferBytes = new TextEncoder().encode(buffer).byteLength;
             yield* processLine(line);
             if (messageStopped) break;
           }
@@ -542,13 +674,50 @@ function createAnthropicAdapter(options: AnthropicMessagesOptions): ProviderAdap
         }
         if (!messageStopped) throw providerError("Anthropic Messages stream ended before message_stop");
       } finally {
+        deadline.cleanup();
+        deadline.signal.removeEventListener("abort", abort);
         callOptions?.signal?.removeEventListener("abort", abort);
         try { await reader.cancel(); } catch { /* best-effort stream cleanup */ }
         try { reader.releaseLock(); } catch { /* already released */ }
       }
     },
-    healthCheck(): ProviderHealth {
-      return { status: "healthy", checkedAt: new Date().toISOString(), message: "Anthropic Messages prototype is ready" };
+    async healthCheck(): Promise<ProviderHealth> {
+      const checkedAt = new Date().toISOString();
+      const base = resolveBaseUrl(options);
+      const controller = new AbortController();
+      const timeoutMs = options.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await (options.fetch ?? fetch)(`${base}/models`, {
+          method: "GET",
+          redirect: "error",
+          signal: controller.signal,
+          headers: {
+            "anthropic-version": options.apiVersion ?? DEFAULT_API_VERSION,
+            ...(options.apiKey ? { "x-api-key": options.apiKey } : {}),
+          },
+        });
+        if (response.ok) {
+          return { status: "healthy", checkedAt };
+        }
+        if (response.status === 401 || response.status === 403 || response.status === 404 || response.status === 405) {
+          const detail = (await readBoundedErrorBody(response, options.apiKey, controller.signal)) || response.statusText;
+          if (controller.signal.aborted) {
+            return { status: "unavailable", checkedAt, message: `Anthropic Messages health probe failed with HTTP ${response.status}: timed out` };
+          }
+          return { status: "degraded", checkedAt, message: `Anthropic Messages endpoint reachable but health probe returned HTTP ${response.status}: ${detail}` };
+        }
+        const detail = (await readBoundedErrorBody(response, options.apiKey, controller.signal)) || response.statusText;
+        if (controller.signal.aborted) {
+          return { status: "unavailable", checkedAt, message: `Anthropic Messages health probe failed with HTTP ${response.status}: timed out` };
+        }
+        return { status: "unavailable", checkedAt, message: `Anthropic Messages health probe failed with HTTP ${response.status}: ${detail}` };
+      } catch (cause) {
+        const detail = cause instanceof Error ? redact(cause.message, options.apiKey) : "network or timeout failure";
+        return { status: "unavailable", checkedAt, message: `Anthropic Messages health probe failed: ${detail}` };
+      } finally {
+        clearTimeout(timer);
+      }
     },
     async dispose(): Promise<void> {
       // Stateless adapter.
@@ -563,6 +732,12 @@ export function createAnthropicMessagesProviderFactory(options: AnthropicMessage
   }
   if (options.apiVersion !== undefined && !isNonEmptyString(options.apiVersion)) {
     throw new ValidationError('Anthropic option "apiVersion" must be a non-empty string');
+  }
+  if (options.timeoutMs !== undefined && (!Number.isInteger(options.timeoutMs) || options.timeoutMs <= 0)) {
+    throw new ValidationError('Anthropic option "timeoutMs" must be a positive integer');
+  }
+  if (options.healthTimeoutMs !== undefined && (!Number.isInteger(options.healthTimeoutMs) || options.healthTimeoutMs <= 0)) {
+    throw new ValidationError('Anthropic option "healthTimeoutMs" must be a positive integer');
   }
   resolveBaseUrl(options);
   return {
