@@ -141,6 +141,10 @@ export class OpencodeClient {
     return this.request<unknown>("GET", "/api/info");
   }
 
+  async getConfig(): Promise<unknown> {
+    return this.request<unknown>("GET", "/api/config");
+  }
+
   async listSessions(directory: string, limit: number): Promise<readonly OpencodeSession[]> {
     const url = new URL("/api/session", this.baseUrl + "/");
     url.searchParams.set("directory", directory);

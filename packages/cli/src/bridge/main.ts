@@ -18,6 +18,7 @@ function usage(): string {
     "  BRIDGE_HOST                  default 127.0.0.1 (loopback only)",
     "  BRIDGE_PORT                  default 8787",
     "  BRIDGE_TOOL_ALLOWLIST        comma-separated subset; default all tools",
+    "  BRIDGE_ENABLE_TASK_DISPATCH   true to enable task dispatch; default false",
     "  BRIDGE_POLL_INTERVAL_MS      default 1000",
     "  BRIDGE_REQUEST_TIMEOUT_MS    default 30000",
     "  BRIDGE_LOG_LEVEL             default info",

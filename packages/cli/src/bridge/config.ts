@@ -26,6 +26,7 @@ export interface BridgeConfig {
   readonly pollIntervalMs: number;
   readonly requestTimeoutMs: number;
   readonly toolAllowlist: readonly BridgeToolName[];
+  readonly enableTaskDispatch: boolean;
   readonly logLevel: LogLevel;
 }
 
@@ -107,6 +108,7 @@ export function parseBridgeConfig(env: Record<string, string | undefined>): Brid
     throw new ConfigError("Unknown tool(s) in BRIDGE_TOOL_ALLOWLIST: " + unknown.join(", "));
   }
 
+  const enableTaskDispatch = optional(env, "BRIDGE_ENABLE_TASK_DISPATCH", "false") === "true";
   const logLevel = optional(env, "BRIDGE_LOG_LEVEL", "info") as LogLevel;
   if (!LOG_LEVELS.has(logLevel)) {
     throw new ConfigError("BRIDGE_LOG_LEVEL is invalid");
@@ -123,6 +125,7 @@ export function parseBridgeConfig(env: Record<string, string | undefined>): Brid
     pollIntervalMs: integer(env, "BRIDGE_POLL_INTERVAL_MS", 1000, 100, 60_000),
     requestTimeoutMs: integer(env, "BRIDGE_REQUEST_TIMEOUT_MS", 30_000, 1_000, 300_000),
     toolAllowlist: toolAllowlist as readonly BridgeToolName[],
+    enableTaskDispatch,
     logLevel,
   };
 }

@@ -18,6 +18,7 @@ export interface BridgeServerHandle {
 }
 
 const MAX_BODY_BYTES = 1_000_000;
+const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2024-11-05"]);
 
 function sendJson(response: ServerResponse, status: number, payload: unknown): void {
   const body = JSON.stringify(payload);
@@ -50,6 +51,16 @@ function authorize(request: IncomingMessage, config: BridgeConfig): boolean {
   return timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
 }
 
+function acceptsJsonOrEventStream(request: IncomingMessage): boolean {
+  const accept = request.headers.accept;
+  if (accept === undefined || accept.trim().length === 0) return true;
+  return accept.includes("*/*") || accept.includes("application/json") || accept.includes("text/event-stream");
+}
+
+function jsonRpcError(id: unknown, code: number, message: string): Record<string, unknown> {
+  return { jsonrpc: "2.0", id: id ?? null, error: { code, message } };
+}
+
 export async function startBridge(options: BridgeServerOptions): Promise<BridgeServerHandle> {
   const { config, logger } = options;
   const client = new OpencodeClient({
@@ -77,18 +88,19 @@ export async function startBridge(options: BridgeServerOptions): Promise<BridgeS
         return;
       }
 
-      if (path === "/mcp" && method === "OPTIONS") {
-        response.writeHead(204, {
-          "Access-Control-Allow-Methods": "POST, GET, DELETE, OPTIONS",
-          "Access-Control-Allow-Headers": "Authorization, Content-Type",
-          "Access-Control-Max-Age": "600",
-        });
-        response.end();
+      if (path !== "/mcp") {
+        sendJson(response, 404, { code: "NOT_FOUND", message: "Not found" });
         return;
       }
 
-      if (path !== "/mcp") {
-        sendJson(response, 404, { code: "NOT_FOUND", message: "Not found" });
+      if (method === "OPTIONS") {
+        response.writeHead(204, {
+          "Access-Control-Allow-Methods": "POST, GET, DELETE, OPTIONS",
+          "Access-Control-Allow-Headers": "Authorization, Content-Type, Accept, Mcp-Session-Id, Last-Event-ID",
+          "Access-Control-Expose-Headers": "Mcp-Session-Id",
+          "Access-Control-Max-Age": "600",
+        });
+        response.end();
         return;
       }
 
@@ -98,7 +110,17 @@ export async function startBridge(options: BridgeServerOptions): Promise<BridgeS
         return;
       }
 
+      if (!acceptsJsonOrEventStream(request)) {
+        sendJson(response, 406, { code: "NOT_ACCEPTABLE", message: "Accept must include application/json or text/event-stream" });
+        return;
+      }
+
       if (method === "POST") {
+        const contentType = request.headers["content-type"] ?? "";
+        if (!contentType.includes("application/json")) {
+          sendJson(response, 415, { code: "UNSUPPORTED_MEDIA_TYPE", message: "Content-Type must be application/json" });
+          return;
+        }
         const raw = await readBody(request);
         let message: unknown;
         try {
@@ -108,32 +130,54 @@ export async function startBridge(options: BridgeServerOptions): Promise<BridgeS
           return;
         }
         if (message === null || typeof message !== "object" || Array.isArray(message)) {
-          sendJson(response, 400, { code: "INVALID_REQUEST", message: "JSON-RPC request must be an object" });
+          sendJson(response, 400, jsonRpcError(null, -32600, "JSON-RPC request must be an object"));
           return;
         }
         const record = message as Record<string, unknown>;
-        const id = record["id"];
-        const method = record["method"];
-        if (typeof method !== "string") {
-          sendJson(response, 400, { code: "INVALID_REQUEST", message: "JSON-RPC method is required" });
+        if (record["jsonrpc"] !== "2.0") {
+          sendJson(response, 400, jsonRpcError(record["id"] ?? null, -32600, "Invalid JSON-RPC version; expected 2.0"));
           return;
         }
-        if (method.startsWith("notifications/")) {
-          response.writeHead(202, { "Content-Type": "application/json; charset=utf-8" });
-          response.end("{}");
+        const id = record["id"];
+        const rpcMethod = record["method"];
+        if (typeof rpcMethod !== "string" || rpcMethod.length === 0) {
+          sendJson(response, 400, jsonRpcError(id ?? null, -32600, "JSON-RPC method is required"));
+          return;
+        }
+        if (id !== undefined && id !== null && typeof id !== "string" && typeof id !== "number") {
+          sendJson(response, 400, jsonRpcError(null, -32600, "JSON-RPC id must be string, number, or null"));
+          return;
+        }
+        const isNotification = id === undefined;
+        if (rpcMethod === "initialize") {
+          const params = record["params"];
+          const requested = params !== null && typeof params === "object"
+            ? (params as Record<string, unknown>)["protocolVersion"]
+            : undefined;
+          if (requested !== undefined && (typeof requested !== "string" || !SUPPORTED_PROTOCOL_VERSIONS.has(requested))) {
+            sendJson(response, 200, jsonRpcError(id ?? null, -32602, "Unsupported MCP protocol version"));
+            return;
+          }
+        }
+        if (isNotification) {
+          // Streamable HTTP: notifications receive 202 Accepted with an empty body.
+          response.writeHead(202);
+          response.end();
           return;
         }
         const params = record["params"] ?? null;
-        const handled = await mcp.handle(method, params);
-        if (handled.isError) {
-          sendJson(response, 200, { jsonrpc: "2.0", id, error: { code: -32603, message: handled.message ?? "Tool error" } });
-          return;
+        try {
+          const handled = await mcp.handle(rpcMethod, params);
+          sendJson(response, 200, { jsonrpc: "2.0", id, result: handled.result });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Invalid request";
+          const code = message.startsWith("Method not found:") ? -32601 : -32600;
+          sendJson(response, 200, jsonRpcError(id, code, message));
         }
-        sendJson(response, 200, { jsonrpc: "2.0", id, result: handled.result });
         return;
       }
 
-      if (method === "GET" && path === "/mcp") {
+      if (method === "GET") {
         response.writeHead(200, {
           "Content-Type": "text/event-stream; charset=utf-8",
           "Cache-Control": "no-cache, no-transform",
@@ -155,8 +199,10 @@ export async function startBridge(options: BridgeServerOptions): Promise<BridgeS
     } catch (error) {
       const message = error instanceof Error ? error.message : "Internal bridge error";
       logger.error("bridge.request.failed", { method: request.method, path: request.url, message });
-      if (!response.headersSent) sendJson(response, 500, { code: "INTERNAL_ERROR", message });
-      else response.end();
+      if (!response.headersSent) {
+        const status = error instanceof ValidationError ? 400 : 500;
+        sendJson(response, status, { code: status === 400 ? "INVALID_REQUEST" : "INTERNAL_ERROR", message });
+      } else response.end();
     } finally {
       logger.info("bridge.http", { method: request.method, path: request.url, durationMs: Date.now() - started });
     }
