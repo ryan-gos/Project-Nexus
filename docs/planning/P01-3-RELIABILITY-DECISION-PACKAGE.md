@@ -16,12 +16,14 @@ Bounded classified retry with jitter, circuit breaker (CLOSED/OPEN/HALF_OPEN), h
 - No retry after the first stream token; no failover after streaming starts.
 - No new top-level package or system; implementation stays inside `@nexus/core` provider runtime.
 
-## 3. Current evidence
+## 3. Historical baseline evidence (P01-2, before P01-3 implementation)
+
+The following observations describe the P01-2 baseline before P01-3 was implemented. They are historical evidence, not a statement of the current post-merge runtime:
 
 - `packages/core/src/provider-runtime.ts:50` — `RETRYABLE_CATEGORIES` = `rate-limit`, `timeout`, `unavailable`.
 - `provider-runtime.ts:514` — stream errors keep the adapter-supplied `retryable` flag, else the category allowlist.
 - `provider-runtime.ts:782` — `checkHealth` is observation-only; no persisted status or routing enforcement.
-- No retry loop, breaker state, or failover path exists in the runtime (P01-2 added capability filtering and decision records only).
+- At this baseline, no retry loop, breaker state, or failover path existed in the runtime (P01-2 added capability filtering and decision records only).
 - P01-2 decision records expose candidates in discovery order; explicit provider/model remains authoritative.
 
 ## 4. Decisions
@@ -40,4 +42,4 @@ D0-D6 were approved on 2027-01-02. The implementation was merged to `main` throu
 
 ## 5. Stop condition
 
-Implementation starts only after explicit approval of D0–D6. Then: new branch, focused fault-injection tests, `npm run verify`, independent review, and a final report. P01-4 depends on the pre-dispatch interface; P01-5 depends on P01-3/P01-4.
+P01-3 implementation was authorized after explicit approval of D0–D6, completed, and merged through PR #39. The original implementation gate is satisfied. P01-4 depends on the pre-dispatch interface; P01-5 depends on P01-3/P01-4. P01-4 remains a separate planning item and is not authorized by this record.
