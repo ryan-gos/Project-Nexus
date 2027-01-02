@@ -16,6 +16,7 @@ import {
 } from "../dist/bridge/opencode.js";
 import { TaskTracker, correlateTaskResult } from "../dist/bridge/tasks.js";
 import { startBridge } from "../dist/bridge/server.js";
+import { isDenyAllOnlyPermissions } from "../dist/bridge/mcp.js";
 
 function baseEnv(): Record<string, string> {
   return {
@@ -704,5 +705,109 @@ describe("P04 Bridge v0.1 path and privacy", () => {
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+});
+
+describe("P04 Bridge v0.1 permission guard", () => {
+  const denyAll = [{ action: "*", resource: "*", effect: "deny" }];
+
+  it("accepts exactly one deny-all rule", () => {
+    assert.equal(isDenyAllOnlyPermissions(denyAll), true);
+  });
+
+  it("accepts the exact ruleset created by the Bridge", () => {
+    assert.equal(isDenyAllOnlyPermissions([{ action: "*", resource: "*", effect: "deny" }]), true);
+  });
+
+  it("rejects deny-all followed by allow", () => {
+    assert.equal(isDenyAllOnlyPermissions([{ action: "*", resource: "*", effect: "deny" }, { action: "read", resource: "*", effect: "allow" }]), false);
+  });
+
+  it("rejects deny-all followed by ask", () => {
+    assert.equal(isDenyAllOnlyPermissions([{ action: "*", resource: "*", effect: "deny" }, { action: "read", resource: "*", effect: "ask" }]), false);
+  });
+
+  it("rejects allow followed by deny-all", () => {
+    assert.equal(isDenyAllOnlyPermissions([{ action: "read", resource: "*", effect: "allow" }, { action: "*", resource: "*", effect: "deny" }]), false);
+  });
+
+  it("rejects deny-all plus another deny rule", () => {
+    assert.equal(isDenyAllOnlyPermissions([{ action: "*", resource: "*", effect: "deny" }, { action: "shell", resource: "*", effect: "deny" }]), false);
+  });
+
+  it("rejects an empty array", () => {
+    assert.equal(isDenyAllOnlyPermissions([]), false);
+  });
+
+  it("rejects missing permissions", () => {
+    assert.equal(isDenyAllOnlyPermissions(undefined), false);
+  });
+
+  it("rejects null permissions", () => {
+    assert.equal(isDenyAllOnlyPermissions(null), false);
+  });
+
+  it("rejects non-array permissions", () => {
+    assert.equal(isDenyAllOnlyPermissions("deny"), false);
+    assert.equal(isDenyAllOnlyPermissions({ action: "*", resource: "*", effect: "deny" }), false);
+  });
+
+  it("rejects a rule missing action, resource, or effect", () => {
+    assert.equal(isDenyAllOnlyPermissions([{ resource: "*", effect: "deny" }]), false);
+    assert.equal(isDenyAllOnlyPermissions([{ action: "*", effect: "deny" }]), false);
+    assert.equal(isDenyAllOnlyPermissions([{ action: "*", resource: "*" }]), false);
+  });
+
+  it("rejects an unexpected effect", () => {
+    assert.equal(isDenyAllOnlyPermissions([{ action: "*", resource: "*", effect: "allow" }]), false);
+    assert.equal(isDenyAllOnlyPermissions([{ action: "*", resource: "*", effect: "ask" }]), false);
+    assert.equal(isDenyAllOnlyPermissions([{ action: "*", resource: "*", effect: "maybe" }]), false);
+  });
+
+  it("rejects wildcard field mismatches", () => {
+    assert.equal(isDenyAllOnlyPermissions([{ action: "read", resource: "*", effect: "deny" }]), false);
+    assert.equal(isDenyAllOnlyPermissions([{ action: "*", resource: "/tmp/*", effect: "deny" }]), false);
+  });
+
+  it("rejects a rule with an extra field", () => {
+    assert.equal(isDenyAllOnlyPermissions([{ action: "*", resource: "*", effect: "deny", extra: true }]), false);
+  });
+
+  it("accepts a parent session with a single deny-all rule", () => {
+    assert.equal(isDenyAllOnlyPermissions(denyAll), true);
+  });
+
+  it("accepts a child session that inherits a single deny-all rule", () => {
+    assert.equal(isDenyAllOnlyPermissions(denyAll), true);
+  });
+
+  it("rejects a child session that explicitly replaces deny-all with allow", () => {
+    assert.equal(isDenyAllOnlyPermissions([{ action: "read", resource: "*", effect: "allow" }]), false);
+  });
+
+  it("rejects a child session that explicitly replaces deny-all with deny-all plus allow", () => {
+    assert.equal(isDenyAllOnlyPermissions([{ action: "*", resource: "*", effect: "deny" }, { action: "read", resource: "*", effect: "allow" }]), false);
+  });
+
+  it("rejects a wide-permission session", () => {
+    assert.equal(isDenyAllOnlyPermissions([{ action: "read", resource: "*", effect: "allow" }]), false);
+    assert.equal(isDenyAllOnlyPermissions([{ action: "shell", resource: "*", effect: "allow" }]), false);
+  });
+
+  it("rejects a session with missing permissions", () => {
+    assert.equal(isDenyAllOnlyPermissions(undefined), false);
+  });
+
+  it("rejects a session query failure shape", () => {
+    assert.equal(isDenyAllOnlyPermissions({ error: "unavailable" }), false);
+  });
+
+  it("keeps task dispatch disabled by default", () => {
+    assert.equal(parseBridgeConfig(baseEnv()).enableTaskDispatch, false);
+  });
+
+  it("does not enable task dispatch from permission acceptance alone", () => {
+    assert.equal(parseBridgeConfig(baseEnv()).enableTaskDispatch, false);
+    assert.equal(isDenyAllOnlyPermissions(denyAll), true);
   });
 });
