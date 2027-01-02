@@ -6,7 +6,8 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "nexus": "./dist/main.js"
+    "nexus": "./dist/main.js",
+    "nexus-bridge": "./dist/bridge/main.js"
   },
   "exports": {
     ".": {
@@ -16,7 +17,9 @@
   },
   "files": ["dist"],
   "scripts": {
-    "build": "tsc -b"
+    "build": "tsc -b",
+    "bridge": "node dist/bridge/main.js",
+    "bridge:check": "node dist/bridge/main.js --check"
   },
   "dependencies": {
     "@nexus/contracts": "*",
