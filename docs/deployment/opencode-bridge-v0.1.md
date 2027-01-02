@@ -12,7 +12,7 @@ OpenCode Server must never be exposed directly to the public internet. Bridge mu
 
 - Windows 11 primary PC
 - Node.js >= 24
-- OpenCode CLI v2 with local server (opencode serve --hostname 127.0.0.1 --port 4096 --print-logs)
+- OpenCode CLI v2.7.0 with local server (opencode serve --hostname 127.0.0.1 --port 4096 --print-logs). The Bridge runtime baseline for this release is OpenCode 2.7.0; 2.6.7 was audited and remains API-compatible, but 2.7.0 is the version verified on this release.
 - A dedicated project directory for BRIDGE_PROJECT_ROOT
 - A secure HTTPS tunnel account and tunnel token supplied by the operator
 
@@ -32,6 +32,18 @@ Set environment variables in an operator-managed secret store or process environ
 - BRIDGE_POLL_INTERVAL_MS (default 1000)
 - BRIDGE_REQUEST_TIMEOUT_MS (default 30000)
 - BRIDGE_LOG_LEVEL (default info)
+- BRIDGE_MAX_ACTIVE_TASKS (default 8): global ceiling on concurrently tracked tasks
+- BRIDGE_MAX_ACTIVE_TASKS_PER_SESSION (default 1): one in-flight task per session by default
+- BRIDGE_MAX_TASKS (default 500): retained task records
+- BRIDGE_MAX_TASK_AGE_MS (default 86400000): terminal-record retention before pruning
+- BRIDGE_MAX_REFRESH_CONCURRENCY (default 4): bounded refreshAll concurrency
+- BRIDGE_IDEMPOTENCY_TTL_MS (default 86400000): idempotency-key lifetime, scoped per session
+- BRIDGE_POLL_FAILURE_BASE_MS / BRIDGE_POLL_FAILURE_MAX_MS (default 2000 / 30000): polling backoff after a failed refresh
+- BRIDGE_CANCEL_TIMEOUT_MS (default 10000): how long cancellation waits to observe a terminal state
+- BRIDGE_MESSAGE_PAGE_SIZE (default 200): message page size used while walking cursors
+- BRIDGE_MAX_CONCURRENT_REQUESTS (default 100): active Bridge HTTP requests before 503
+- BRIDGE_MAX_REQUESTS_PER_MINUTE (default 600): per-client request budget before 429
+- Boolean flags accept only the literal strings true or false; any other value fails configuration parsing.
 
 ## Start
 
@@ -45,34 +57,53 @@ Or run scripts/start-opencode-bridge.ps1 after setting secrets.
 
 ## Security boundaries and remaining risks
 
-- Project Root Validation: Bridge checks that the OpenCode session's location.directory equals BRIDGE_PROJECT_ROOT and creates sessions in that directory. This is a routing/allowlist check only; it is NOT OS-level filesystem isolation and does NOT prevent an OpenCode agent/tool from accessing other paths if OpenCode permissions allow it.
-- OpenCode Tool Permission: Remote task dispatch is disabled by default (BRIDGE_ENABLE_TASK_DISPATCH=false). Bridge-created sessions are sent with a session-level permission ruleset of [{"action":"*","resource":"*","effect":"deny"}] (all tools denied). Even when dispatch is explicitly enabled, opencode_submit_task refuses any session whose permissions do not include that deny-all rule (for example sessions created outside Bridge or inheriting broad project/global permissions). Session-level permissions are reported by OpenCode and are the boundary Bridge checks; they still depend on OpenCode enforcing them and are not a guarantee of OS isolation.
-- OS-level Filesystem Isolation: not implemented. Use a dedicated OS account, restricted project directory, and OpenCode permission policy for any untrusted remote use.
+- Project Root Validation: Bridge canonicalizes the session location and BRIDGE_PROJECT_ROOT (realpath plus case folding on Windows) and rejects sessions outside the root. Session listings returned by OpenCode are filtered item by item, so a remote query parameter alone is never trusted. This remains a routing/allowlist check: it is NOT OS-level filesystem isolation and does not stop an OpenCode agent/tool from reaching other paths when OpenCode itself permits it.
+- OpenCode Tool Permission (measured on 2.7.0): session-level rules are an ordered list of {action, resource, effect} with effect allow|deny|ask. Measured behaviour: the first matching rule wins, so a later allow never overrides an earlier deny; rules are inherited verbatim by child sessions unless the child passes its own ruleset; an explicit child ruleset replaces inheritance rather than merging with it; unknown actions fail closed to deny; and POST /api/session/{id}/permission reports the effective decision without running the agent.
+- Bridge policy: remote task dispatch is disabled by default (BRIDGE_ENABLE_TASK_DISPATCH=false). Bridge-created sessions are sent with a session-level deny-all ruleset, and opencode_submit_task refuses any session that does not carry it. Because that ruleset currently denies every tool, a Bridge-dispatched task cannot read, edit, search or run anything until an evidence-backed minimal permission profile is implemented.
+- OS-level Filesystem Isolation: not implemented. Use a dedicated OS account, a restricted project directory, and an OpenCode permission policy for any untrusted remote use.
 - No arbitrary shell execution tool is exposed by the Bridge. The Bridge never provides an arbitrary shell interface.
 - Bridge authentication uses bearer BRIDGE_TOKEN with constant-time comparison; no credential is inherited from OpenCode.
 - Default operation scope is allowlist-only; tools outside BRIDGE_TOOL_ALLOWLIST are rejected.
 - Sensitive log fields are redacted by StructuredLogger.
 - Git push, merge, destructive file operations, and credential revocation require explicit operator action; v0.1 does not auto-approve them.
 
-## Task correlation
+## Task correlation and lifecycle
 
-- Each task records the OpenCode user message ID returned by the prompt endpoint.
-- OpenCode v2 message listing is newest-first; Bridge sorts a snapshot by message time and considers only the window from the submitted user message up to the next user message.
-- Final status and finalText are derived only from assistant output inside that window plus its terminal marker (an idle outcome or an assistant finish=error). Session-level outcome alone is never used; historical turns are ignored.
-- If there is no assistant output inside the window, more than one idle terminal, or no unambiguous terminal marker (for example overlapping concurrent prompts in one session), status is unknown rather than completed or failed.
-- Task tracking is in-memory only. After a Bridge restart, a previously issued taskId is not found; no result is fabricated. OpenCode terminal messages remain queryable through opencode_get_messages.
-- Submission returns queued. Poll opencode_get_task_status or opencode_get_messages for terminal completion. The task status includes the correlated finalText only after that task reaches a terminal state.
+- Each task records the OpenCode user message ID returned by the prompt endpoint. The prompt id is replay-safe: resending the same id returns the original message.
+- Message listing is paginated. Bridge walks cursor.next (never combining cursor with order, which OpenCode rejects with 400), deduplicates by message id, and stops if a cursor repeats or the page budget is exhausted. An incomplete walk yields unknown, never a guessed result.
+- Final status and finalText are derived only from assistant output inside the window from the submitted user message to the next user message, plus that window's terminal marker (idle outcome or an assistant finish=error).
+- Missing assistant output, more than one idle terminal, or an ambiguous marker returns unknown rather than completed or failed.
+- One task is active per session by default (BRIDGE_MAX_ACTIVE_TASKS_PER_SESSION=1). Concurrent submits are rejected atomically and a different idempotency key does not bypass the limit.
+- Idempotency keys are scoped per session: the same key in another session is independent, and reusing a key with different text is a conflict.
+- Refresh is serialized per task, poller/manual query/cancel share the same path, and a terminal state can never be overwritten by an older running/queued snapshot.
+- opencode_cancel_task uses OpenCode's session-level interrupt. Bridge refuses the call when another active task exists in that session, waits for an observed terminal state, and returns unknown when completion is not observed.
+- Task tracking is in-memory only. After a Bridge restart a previously issued taskId is not found; no result is fabricated. OpenCode terminal messages remain queryable through opencode_get_messages.
 
 ## MCP HTTP protocol behavior
 
 - Streamable HTTP endpoint: /mcp.
-- POST requires Content-Type: application/json and Accept including application/json, text/event-stream, or */*; otherwise 415/406.
-- Notifications (no JSON-RPC id) receive HTTP 202 with an empty body, no JSON-RPC response body.
-- Initialize negotiates MCP protocol version (2025-03-26 or 2024-11-05); unsupported versions return JSON-RPC error -32602.
-- Malformed JSON returns HTTP 400 with a non-JSON-RPC error body; invalid JSON-RPC version/missing method/invalid id returns HTTP 400 with JSON-RPC error -32600.
-- Unknown JSON-RPC methods return HTTP 200 with JSON-RPC error -32601.
+- Media types are parsed structurally: Content-Type must be application/json exactly (application/json-patch+json and text/json are rejected with 415), and Accept is evaluated per method, so a POST needs application/json or text/event-stream and a GET needs text/event-stream.
+- Notifications (no JSON-RPC id) receive HTTP 202 with an empty body and no JSON-RPC response body.
+- Initialize negotiates 2025-03-26 or 2024-11-05 and echoes the selected version in the MCP-Protocol-Version response header. A header that disagrees with params.protocolVersion is rejected with 400.
+- Every non-initialize request must carry a supported MCP-Protocol-Version header; missing or unsupported values return JSON-RPC -32600 / -32602 with HTTP 400.
+- Malformed JSON returns HTTP 400 with a non-JSON-RPC error body; invalid JSON-RPC version, missing method or invalid id returns HTTP 400 with JSON-RPC -32600.
+- Unknown JSON-RPC methods return HTTP 200 with JSON-RPC -32601. Unknown or non-allowlisted tools return JSON-RPC -32600.
+- Tool input is validated against the published schema before execution: required fields, primitive types, integer bounds, string lengths, and additionalProperties:false are all enforced.
 - Tool execution failures return HTTP 200 with a CallToolResult containing isError: true; JSON-RPC error is reserved for protocol/request errors.
-- GET /mcp returns text/event-stream (SSE) with keepalive comments; DELETE /mcp returns 204.
+- Bodies above 1 MB return 413 PAYLOAD_TOO_LARGE; more than BRIDGE_MAX_CONCURRENT_REQUESTS active requests returns 503; exceeding BRIDGE_MAX_REQUESTS_PER_MINUTE per client returns 429.
+- GET /mcp returns text/event-stream (SSE) with keepalive comments and is closed on shutdown; DELETE /mcp returns 204.
+
+## OpenCode 2.7.0 runtime baseline
+
+- Verified local runtime: OpenCode v2.7.0 on Windows 11.
+- OpenAPI comparison versus 2.6.7: 174 paths -> 175 paths. Only `/api/experimental/location/scratch` was removed; `/api/experimental/session/{sessionID}/side` and `/api/experimental/session/{sessionID}/side/metadata` were added. None are used by the Bridge.
+- Session API compatibility: VERIFIED. `POST /api/session`, session GET/list, permissions, and child-session inheritance behave the same for the fields consumed by the Bridge.
+- Prompt API compatibility: VERIFIED. The prompt request still requires `text` and supports the same replay-safe `id` field used by the Bridge; resending the same id returned the original user message in a live 2.7.0 probe.
+- Message pagination compatibility: VERIFIED. The 2.7.0 message endpoint exposes the same `limit`, `order`, `cursor`, and `type` parameters; `cursor` plus `order` still returns HTTP 400, and following `cursor.next` alone returns the next page.
+- Task cancellation compatibility: VERIFIED. `POST /api/session/{id}/interrupt` and `POST /api/experimental/session/{id}/wait` are unchanged for Bridge use; a live idle-session interrupt returned `{"interrupted":true}` and wait returned 204.
+- Permission semantics on 2.7.0: VERIFIED at the permission-evaluation API level. Rules are evaluated in order and the first match wins; inherited rules are used verbatim; explicit child rules replace inheritance; unknown actions fail closed to deny; `ask` creates an approval request.
+- Real-agent verification: BLOCKED by provider quota (HTTP 429 free-limit). Permission-evaluation probes were real OpenCode 2.7.0 calls, but no real model request or real file read/edit task completed.
+- MCP integration: no Bridge-relevant 2.7.0 regression found. OpenCode's own MCP client/server features are out of scope for the Bridge's Streamable HTTP surface.
 
 ## Tunnel
 
