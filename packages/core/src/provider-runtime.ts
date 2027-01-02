@@ -636,6 +636,27 @@ interface ProviderRoute {
   models: readonly ModelMetadata[];
 }
 
+/** Hard capability requirements for P01-2 routing. Existing provider@1.1.0 fields only. */
+interface RoutingRequirement {
+  inputModalities?: readonly string[];
+  outputModalities?: readonly string[];
+  toolCalling?: boolean;
+  streaming?: boolean;
+  minContextWindow?: number;
+  minMaxOutputTokens?: number;
+}
+
+/** P01-2 structured routing decision record. */
+interface RoutingDecision {
+  requirements: RoutingRequirement;
+  candidates: ReadonlyArray<{ readonly providerId: string; readonly modelId: string }>;
+  excluded: ReadonlyArray<{ readonly providerId: string; readonly modelId: string; readonly reason: string }>;
+  selected?: { readonly providerId: string; readonly modelId: string; readonly variant?: string };
+  decisionSource: "explicit" | "automatic" | "none";
+  reason: string;
+  timestamp: number;
+}
+
 /** Failure captured by `refreshAllModels()` and reported through `refreshErrors()` (Wave 02-E). */
 interface ProviderRefreshError {
   providerId: string;
@@ -711,6 +732,7 @@ export class ProviderRuntime {
   private lifecycleState: "open" | "disposing" | "disposed" = "open";
   private disposeAllPromise: Promise<void> | undefined;
   private defaultProviderId: string | undefined;
+  private readonly disabledProviders = new Set<string>();
   private lastRefreshErrors: ProviderRefreshError[] = [];
 
   constructor(options: ProviderRuntimeOptions) {
@@ -1068,6 +1090,132 @@ export class ProviderRuntime {
       result.push({ providerId, models });
     }
     return result;
+  }
+
+  /**
+   * P01-2 deterministic capability filter. Unknown capability does not satisfy a hard requirement.
+   */
+  private meetsRoutingRequirement(model: ModelMetadata, requirement: RoutingRequirement): string | null {
+    if (requirement.inputModalities !== undefined) {
+      for (const modality of requirement.inputModalities) {
+        if (!model.inputModalities?.includes(modality)) {
+          return 'missing input modality "' + modality + '"';
+        }
+      }
+    }
+    if (requirement.outputModalities !== undefined) {
+      for (const modality of requirement.outputModalities) {
+        if (!model.outputModalities?.includes(modality)) {
+          return 'missing output modality "' + modality + '"';
+        }
+      }
+    }
+    if (requirement.toolCalling === true && model.toolCalling !== true) {
+      return "missing tool calling";
+    }
+    if (requirement.streaming === true && model.streaming !== true) {
+      return "missing streaming";
+    }
+    if (requirement.minContextWindow !== undefined) {
+      if ((model.contextWindow ?? 0) < requirement.minContextWindow) {
+        return "context window below " + requirement.minContextWindow;
+      }
+    }
+    if (requirement.minMaxOutputTokens !== undefined) {
+      if ((model.maxOutputTokens ?? 0) < requirement.minMaxOutputTokens) {
+        return "max output tokens below " + requirement.minMaxOutputTokens;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * P01-2 routing decision. Explicit provider/model wins; automatic routing uses discovery order.
+   * Excludes only explicitly disabled providers. Health/quarantine enforcement is P01-3.
+   */
+  resolveRoutingDecision(input: {
+    model?: ModelRef | string;
+    requirements?: RoutingRequirement;
+  } = {}): RoutingDecision {
+    const requirements = input.requirements ?? {};
+    const timestamp = Date.now();
+
+    if (input.model !== undefined) {
+      const resolved = this.resolveRoute(input.model);
+      const catalog = this.modelCatalog.get(resolved.providerId) ?? [];
+      const model = catalog.find((entry) => entry.modelId === resolved.modelId);
+      if (model === undefined) {
+        throw routeError("Resolved model is not available in the provider catalog", {
+          providerId: resolved.providerId,
+          modelId: resolved.modelId,
+        });
+      }
+      const reason = this.meetsRoutingRequirement(model, requirements);
+      if (reason !== null) {
+        throw routeError("Explicit provider does not satisfy routing requirements: " + reason, {
+          providerId: resolved.providerId,
+          modelId: resolved.modelId,
+          reason,
+        });
+      }
+      return {
+        requirements,
+        candidates: [{ providerId: resolved.providerId, modelId: resolved.modelId }],
+        excluded: [],
+        selected: { providerId: resolved.providerId, modelId: resolved.modelId, variant: resolved.variant },
+        decisionSource: "explicit",
+        reason: "explicit provider selection satisfies requirements",
+        timestamp,
+      };
+    }
+
+    const candidates: Array<{ providerId: string; modelId: string }> = [];
+    const excluded: Array<{ providerId: string; modelId: string; reason: string }> = [];
+    for (const route of this.routes()) {
+      if (this.disabledProviders.has(route.providerId)) {
+        for (const model of route.models) {
+          excluded.push({ providerId: route.providerId, modelId: model.modelId, reason: "provider disabled" });
+        }
+        continue;
+      }
+      for (const model of route.models) {
+        const reason = this.meetsRoutingRequirement(model, requirements);
+        if (reason === null) {
+          candidates.push({ providerId: route.providerId, modelId: model.modelId });
+        } else {
+          excluded.push({ providerId: route.providerId, modelId: model.modelId, reason });
+        }
+      }
+    }
+
+    const selected = candidates.length > 0 ? candidates[0] : undefined;
+    if (selected === undefined) {
+      throw routeError("No provider satisfies routing requirements", {
+        requirements,
+        excluded,
+      });
+    }
+    return {
+      requirements,
+      candidates,
+      excluded,
+      selected,
+      decisionSource: "automatic",
+      reason: "first eligible provider in discovery order",
+      timestamp,
+    };
+  }
+
+  isProviderDisabled(providerId: string): boolean {
+    return this.disabledProviders.has(providerId);
+  }
+
+  disableProvider(providerId: string): void {
+    this.disabledProviders.add(providerId);
+  }
+
+  enableProvider(providerId: string): void {
+    this.disabledProviders.delete(providerId);
   }
 
   /**

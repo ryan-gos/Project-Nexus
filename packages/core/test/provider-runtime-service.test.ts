@@ -1363,3 +1363,92 @@ describe("ProviderRuntime module wrapper", () => {
     assert.equal(runtime.hasAdapter("acme"), false);
   });
 });
+
+describe("P01-2 routing governance", () => {
+  function provider(models: Array<ModelMetadata>) {
+    return {
+      descriptor: descriptor({ id: models[0]?.providerId ?? "unknown" }),
+      async listModels() { return models; },
+      async dispose() {},
+    };
+  }
+
+  function eligible(providerId: string, modelId: string, extra: Partial<ModelMetadata> = {}): ModelMetadata {
+    return model(providerId, modelId, { toolCalling: true, streaming: true, inputModalities: ["text"], outputModalities: ["text"], contextWindow: 1000, maxOutputTokens: 100, ...extra });
+  }
+
+  it("selects the first eligible provider when all hard requirements are satisfied", async () => {
+    const { runtime, registry } = makeRuntime();
+    registry.register({ providerId: "alpha", create: () => provider([eligible("alpha", "alpha-large")]) as unknown as ProviderAdapter });
+    registry.register({ providerId: "beta", create: () => provider([eligible("beta", "beta-large")]) as unknown as ProviderAdapter });
+    await runtime.createAdapter("alpha");
+    await runtime.createAdapter("beta");
+    await runtime.refreshModels("alpha");
+    await runtime.refreshModels("beta");
+    const decision = runtime.resolveRoutingDecision({
+      requirements: { toolCalling: true, streaming: true, inputModalities: ["text"], outputModalities: ["text"], minContextWindow: 500, minMaxOutputTokens: 50 },
+    });
+    assert.equal(decision.decisionSource, "automatic");
+    assert.equal(decision.selected?.providerId, "alpha");
+    assert.equal(decision.selected?.modelId, "alpha-large");
+    assert.equal(decision.reason, "first eligible provider in discovery order");
+  });
+
+  it("excludes models that miss a hard requirement and reports the reason", async () => {
+    const { runtime, registry } = makeRuntime();
+    registry.register({ providerId: "acme", create: () => provider([eligible("acme", "chat-large", { toolCalling: false })]) as unknown as ProviderAdapter });
+    await runtime.createAdapter("acme");
+    await runtime.refreshModels("acme");
+    assert.throws(() => runtime.resolveRoutingDecision({ requirements: { toolCalling: true } }), /No provider satisfies routing requirements/);
+    const decision = runtime.resolveRoutingDecision({ requirements: {} });
+    assert.equal(decision.excluded.length, 0);
+    assert.equal(decision.selected?.modelId, "chat-large");
+  });
+
+  it("treats unknown capability as not satisfying a hard requirement", async () => {
+    const { runtime, registry } = makeRuntime();
+    registry.register({ providerId: "acme", create: () => provider([eligible("acme", "chat-large", { streaming: undefined })]) as unknown as ProviderAdapter });
+    await runtime.createAdapter("acme");
+    await runtime.refreshModels("acme");
+    assert.throws(() => runtime.resolveRoutingDecision({ requirements: { streaming: true } }), /No provider satisfies routing requirements/);
+  });
+
+  it("skips disabled providers and selects the remaining first eligible provider", async () => {
+    const { runtime, registry } = makeRuntime();
+    registry.register({ providerId: "alpha", create: () => provider([eligible("alpha", "alpha-large")]) as unknown as ProviderAdapter });
+    registry.register({ providerId: "beta", create: () => provider([eligible("beta", "beta-large")]) as unknown as ProviderAdapter });
+    await runtime.createAdapter("alpha");
+    await runtime.createAdapter("beta");
+    await runtime.refreshModels("alpha");
+    await runtime.refreshModels("beta");
+    runtime.disableProvider("alpha");
+    const decision = runtime.resolveRoutingDecision({ requirements: { toolCalling: true } });
+    assert.equal(decision.selected?.providerId, "beta");
+    assert.ok(decision.excluded.some((entry) => entry.providerId === "alpha" && entry.reason === "provider disabled"));
+    assert.equal(runtime.isProviderDisabled("alpha"), true);
+  });
+
+  it("preserves explicit provider selection and fails loudly when requirements are unmet", async () => {
+    const { runtime, registry } = makeRuntime();
+    registry.register({ providerId: "acme", create: () => provider([eligible("acme", "chat-large", { toolCalling: false })]) as unknown as ProviderAdapter });
+    await runtime.createAdapter("acme");
+    await runtime.refreshModels("acme");
+    const decision = runtime.resolveRoutingDecision({ model: { providerId: "acme", modelId: "chat-large" }, requirements: {} });
+    assert.equal(decision.decisionSource, "explicit");
+    assert.equal(decision.selected?.providerId, "acme");
+    assert.throws(() => runtime.resolveRoutingDecision({ model: { providerId: "acme", modelId: "chat-large" }, requirements: { toolCalling: true } }), /Explicit provider does not satisfy routing requirements/);
+  });
+
+  it("records the decision without secrets", async () => {
+    const { runtime, registry } = makeRuntime();
+    registry.register({ providerId: "acme", create: () => provider([eligible("acme", "chat-large")]) as unknown as ProviderAdapter });
+    await runtime.createAdapter("acme");
+    await runtime.refreshModels("acme");
+    const decision = runtime.resolveRoutingDecision({ requirements: { toolCalling: true, streaming: true } });
+    const serialized = JSON.stringify(decision);
+    assert.ok(!serialized.includes("API_KEY"));
+    assert.ok(!serialized.includes("sk-live-secret"));
+    assert.ok(decision.timestamp > 0);
+    assert.equal(decision.selected?.providerId, "acme");
+  });
+});
