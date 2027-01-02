@@ -1709,3 +1709,47 @@ describe("P01-3 reliability", () => {
     assert.equal(counters.stream, 2);
   });
 });
+
+describe("P01-3 reliability stream breaker accounting", () => {
+  it("does not count a non-retryable post-first-token stream error as a breaker failure", async () => {
+    const { runtime, registry } = makeRuntime({
+      reliability: {
+        enabled: true,
+        maxRetries: 0,
+        breaker: { failureThreshold: 1, windowMs: 60_000, openMs: 60_000 },
+      },
+    });
+    const { counters } = registerReliabilityProvider(registry, "a", [
+      {
+        stream: async function* () {
+          yield { type: "delta", text: "partial" };
+          throw reliabilityError("provider-failed", false);
+        },
+      },
+      {
+        stream: async function* () {
+          yield { type: "done", response: { content: "ok", finishReason: "stop" } };
+        },
+      },
+    ]);
+    await runtime.createAdapter("a");
+    await runtime.refreshModels("a");
+    await assert.rejects(
+      async () => {
+        for await (const _event of runtime.stream(baseRequest("a", "chat-large"))) void _event;
+      },
+      (error: unknown) => {
+        assert.ok(error instanceof ProviderError);
+        assert.equal(error.details?.category, "provider-failed");
+        return true;
+      },
+    );
+    assert.equal(counters.stream, 1);
+    const second = await runtime.stream(baseRequest("a", "chat-large"));
+    const events: ProviderStreamEvent[] = [];
+    for await (const event of second) events.push(event);
+    assert.equal(events.length, 1);
+    assert.equal(events[0]?.type, "done");
+    assert.equal(counters.stream, 2);
+  });
+});

@@ -1882,7 +1882,9 @@ export class ProviderRuntime {
               : toProviderFailure(error, { method: "stream", providerId: target.providerId, modelId: target.modelId });
           if (gate.probe) this.clearBreakerProbe(target.providerId);
           if (started) {
-            this.recordBreakerFailure(target.providerId);
+            // D1/D3: after the first stream event the request is terminal for this
+            // attempt; a non-retryable error must not count as a breaker failure.
+            if (failure.retryable) this.recordBreakerFailure(target.providerId);
             throw failure;
           }
           if (!failure.retryable) {
