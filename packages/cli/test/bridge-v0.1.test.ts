@@ -356,7 +356,6 @@ describe("P04 Bridge v0.1 MCP Streamable HTTP wire responses", () => {
   });
 });
 
-
 class FakeOpencodeClient {
   private readonly messages = new Map<string, Array<Record<string, unknown>>>();
   private readonly projectRoot: string;

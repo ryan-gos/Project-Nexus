@@ -165,7 +165,6 @@ export function correlateTaskResult(messages: readonly OpencodeMessage[], userMe
   };
 }
 
-
 export class TaskTracker {
   private readonly client: OpencodeClient;
   private readonly projectRoot: string;
