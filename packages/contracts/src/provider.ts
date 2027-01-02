@@ -197,6 +197,12 @@ export type ProviderStreamEvent =
 export interface ProviderInvokeOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
+  /**
+   * When true, dispatch ignores the pinned provider and uses automatic routing:
+   * every provider in discovery order that lists the request model id becomes a
+   * failover candidate. Default false preserves explicit provider/model choice.
+   */
+  autoRoute?: boolean;
   metadata?: Record<string, unknown>;
 }
 
