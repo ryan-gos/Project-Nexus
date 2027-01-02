@@ -45,7 +45,6 @@ npm run verify exit 0: format:check passed (324 files); lint passed (63 source f
 - checkHealth remains observation-only; no health-based quarantine in v1.
 - no budget integration (P01-4).
 
-
 ## Merge record
 
 - Status: **MERGED** to `main` through [PR #39](https://github.com/ryan-gos/Project-Nexus/pull/39).
