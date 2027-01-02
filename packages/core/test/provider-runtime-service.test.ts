@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import {
   CONTRACT_VERSION,
   ProviderError,
+  type ProviderErrorCategory,
   ProviderEventTypes,
   type DiagnosticEntryInput,
   type DiagnosticRecord,
@@ -1450,5 +1451,261 @@ describe("P01-2 routing governance", () => {
     assert.ok(!serialized.includes("sk-live-secret"));
     assert.ok(decision.timestamp > 0);
     assert.equal(decision.selected?.providerId, "acme");
+  });
+});
+
+interface ReliabilityPlanStep {
+  invoke?: () => Promise<ProviderResponse>;
+  stream?: () => AsyncIterable<ProviderStreamEvent>;
+}
+
+function reliabilityError(category: ProviderErrorCategory, retryable: boolean, message = "reliability failure"): ProviderError {
+  return new ProviderError(message, { retryable, details: { category } });
+}
+
+function scriptedReliabilityProvider(
+  providerId: string,
+  plan: readonly ReliabilityPlanStep[],
+): { adapter: ProviderAdapter; counters: { invoke: number; stream: number } } {
+  let index = 0;
+  const counters = { invoke: 0, stream: 0 };
+  const adapter: ProviderAdapter = {
+    descriptor: descriptor({ id: providerId }),
+    async listModels() {
+      return [
+        model(providerId, "chat-large", {
+          toolCalling: true,
+          streaming: true,
+          inputModalities: ["text"],
+          outputModalities: ["text"],
+          contextWindow: 1000,
+          maxOutputTokens: 100,
+        }),
+      ];
+    },
+    async invoke() {
+      counters.invoke += 1;
+      const step = plan[Math.min(index, plan.length - 1)];
+      index += 1;
+      if (step?.invoke === undefined) throw new Error("missing invoke plan step");
+      return step.invoke();
+    },
+    async *stream() {
+      counters.stream += 1;
+      const step = plan[Math.min(index, plan.length - 1)];
+      index += 1;
+      if (step?.stream === undefined) throw new Error("missing stream plan step");
+      yield* step.stream();
+    },
+    async dispose() {},
+  };
+  return { adapter, counters };
+}
+
+function registerReliabilityProvider(
+  registry: FakeRegistry,
+  providerId: string,
+  plan: readonly ReliabilityPlanStep[],
+): { counters: { invoke: number; stream: number } } {
+  const { adapter, counters } = scriptedReliabilityProvider(providerId, plan);
+  registry.register({ providerId, create: () => adapter as unknown as ProviderAdapter });
+  return { counters };
+}
+
+describe("P01-3 reliability", () => {
+  it("keeps single-attempt behavior when the policy is disabled", async () => {
+    const { runtime, registry } = makeRuntime();
+    const { counters } = registerReliabilityProvider(registry, "a", [
+      { invoke: async () => { throw reliabilityError("rate-limit", true); } },
+      { invoke: async () => ({ content: "ok", finishReason: "stop" }) },
+    ]);
+    await runtime.createAdapter("a");
+    await runtime.refreshModels("a");
+    await assert.rejects(() => runtime.invoke(baseRequest("a", "chat-large")), (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.details?.category, "rate-limit");
+      return true;
+    });
+    assert.equal(counters.invoke, 1);
+  });
+
+  it("retries retryable failures with jitter before succeeding", async () => {
+    const { runtime, registry } = makeRuntime({
+      reliability: { enabled: true, maxRetries: 2, backoffBaseMs: 1, backoffCapMs: 5 },
+    });
+    const { counters } = registerReliabilityProvider(registry, "a", [
+      { invoke: async () => { throw reliabilityError("rate-limit", true); } },
+      { invoke: async () => { throw reliabilityError("timeout", true); } },
+      { invoke: async () => ({ content: "ok", finishReason: "stop" }) },
+    ]);
+    await runtime.createAdapter("a");
+    await runtime.refreshModels("a");
+    const response = await runtime.invoke(baseRequest("a", "chat-large"));
+    assert.equal(response.content, "ok");
+    assert.equal(counters.invoke, 3);
+  });
+
+  it("does not retry non-retryable failures", async () => {
+    const { runtime, registry } = makeRuntime({
+      reliability: { enabled: true, maxRetries: 2, backoffBaseMs: 1, backoffCapMs: 5 },
+    });
+    const { counters } = registerReliabilityProvider(registry, "a", [
+      { invoke: async () => { throw reliabilityError("invalid-request", false); } },
+      { invoke: async () => ({ content: "ok", finishReason: "stop" }) },
+    ]);
+    await runtime.createAdapter("a");
+    await runtime.refreshModels("a");
+    await assert.rejects(() => runtime.invoke(baseRequest("a", "chat-large")), (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.details?.category, "invalid-request");
+      return true;
+    });
+    assert.equal(counters.invoke, 1);
+  });
+
+  it("opens the circuit and fails fast without invoking the adapter", async () => {
+    const { runtime, registry } = makeRuntime({
+      reliability: {
+        enabled: true,
+        maxRetries: 0,
+        breaker: { failureThreshold: 2, windowMs: 60_000, openMs: 60_000 },
+      },
+    });
+    const { counters } = registerReliabilityProvider(registry, "a", [
+      { invoke: async () => { throw reliabilityError("unavailable", true); } },
+    ]);
+    await runtime.createAdapter("a");
+    await runtime.refreshModels("a");
+    await assert.rejects(() => runtime.invoke(baseRequest("a", "chat-large")), /reliability failure/);
+    await assert.rejects(() => runtime.invoke(baseRequest("a", "chat-large")), /reliability failure/);
+    await assert.rejects(() => runtime.invoke(baseRequest("a", "chat-large")), (error: unknown) => {
+      assert.ok(error instanceof ProviderError);
+      assert.equal(error.details?.breaker, "open");
+      return true;
+    });
+    assert.equal(counters.invoke, 2);
+  });
+
+  it("recovers through a half-open probe and closes the circuit", async () => {
+    const { runtime, registry } = makeRuntime({
+      reliability: {
+        enabled: true,
+        maxRetries: 0,
+        breaker: { failureThreshold: 1, windowMs: 60_000, openMs: 25 },
+      },
+    });
+    const { counters } = registerReliabilityProvider(registry, "a", [
+      { invoke: async () => { throw reliabilityError("unavailable", true); } },
+      { invoke: async () => ({ content: "probe-ok", finishReason: "stop" }) },
+      { invoke: async () => ({ content: "ok", finishReason: "stop" }) },
+    ]);
+    await runtime.createAdapter("a");
+    await runtime.refreshModels("a");
+    await assert.rejects(() => runtime.invoke(baseRequest("a", "chat-large")), /reliability failure/);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const probed = await runtime.invoke(baseRequest("a", "chat-large"));
+    assert.equal(probed.content, "probe-ok");
+    const after = await runtime.invoke(baseRequest("a", "chat-large"));
+    assert.equal(after.content, "ok");
+    assert.equal(counters.invoke, 3);
+  });
+
+  it("fails over to the next same-model provider with autoRoute", async () => {
+    const { runtime, registry } = makeRuntime({
+      reliability: {
+        enabled: true,
+        maxRetries: 0,
+        failover: true,
+        breaker: { failureThreshold: 10, windowMs: 60_000, openMs: 30_000 },
+      },
+    });
+    const a = registerReliabilityProvider(registry, "a", [
+      { invoke: async () => { throw reliabilityError("unavailable", true); } },
+    ]);
+    const b = registerReliabilityProvider(registry, "b", [
+      { invoke: async () => ({ content: "from-b", finishReason: "stop" }) },
+    ]);
+    await runtime.createAdapter("a");
+    await runtime.createAdapter("b");
+    await runtime.refreshModels("a");
+    await runtime.refreshModels("b");
+    const response = await runtime.invoke(baseRequest("a", "chat-large"), { autoRoute: true });
+    assert.equal(response.content, "from-b");
+    assert.equal(a.counters.invoke, 1);
+    assert.equal(b.counters.invoke, 1);
+  });
+
+  it("preserves explicit selection when autoRoute is false", async () => {
+    const { runtime, registry } = makeRuntime({
+      reliability: { enabled: true, maxRetries: 0, failover: true },
+    });
+    const a = registerReliabilityProvider(registry, "a", [
+      { invoke: async () => { throw reliabilityError("unavailable", true); } },
+    ]);
+    const b = registerReliabilityProvider(registry, "b", [
+      { invoke: async () => ({ content: "from-b", finishReason: "stop" }) },
+    ]);
+    await runtime.createAdapter("a");
+    await runtime.createAdapter("b");
+    await runtime.refreshModels("a");
+    await runtime.refreshModels("b");
+    await assert.rejects(() => runtime.invoke(baseRequest("a", "chat-large")), /reliability failure/);
+    assert.equal(a.counters.invoke, 1);
+    assert.equal(b.counters.invoke, 0);
+  });
+
+  it("does not retry a stream after the first token", async () => {
+    const { runtime, registry } = makeRuntime({
+      reliability: { enabled: true, maxRetries: 2, backoffBaseMs: 1, backoffCapMs: 5 },
+    });
+    const { counters } = registerReliabilityProvider(registry, "a", [
+      {
+        stream: async function* () {
+          yield { type: "delta", text: "partial" };
+          throw reliabilityError("rate-limit", true);
+        },
+      },
+      {
+        stream: async function* () {
+          yield { type: "done", response: { content: "ok", finishReason: "stop" } };
+        },
+      },
+    ]);
+    await runtime.createAdapter("a");
+    await runtime.refreshModels("a");
+    const events: ProviderStreamEvent[] = [];
+    await assert.rejects(
+      async () => {
+        for await (const event of runtime.stream(baseRequest("a", "chat-large"))) events.push(event);
+      },
+      /reliability failure/,
+    );
+    assert.equal(counters.stream, 1);
+    assert.equal(events.length, 1);
+  });
+
+  it("retries a stream that fails before the first token", async () => {
+    const { runtime, registry } = makeRuntime({
+      reliability: { enabled: true, maxRetries: 2, backoffBaseMs: 1, backoffCapMs: 5 },
+    });
+    const { counters } = registerReliabilityProvider(registry, "a", [
+      {
+        stream: async function* () {
+          throw reliabilityError("rate-limit", true);
+        },
+      },
+      {
+        stream: async function* () {
+          yield { type: "done", response: { content: "ok", finishReason: "stop" } };
+        },
+      },
+    ]);
+    await runtime.createAdapter("a");
+    await runtime.refreshModels("a");
+    const events: ProviderStreamEvent[] = [];
+    for await (const event of runtime.stream(baseRequest("a", "chat-large"))) events.push(event);
+    assert.equal(events.length, 1);
+    assert.equal(events[0]?.type, "done");
+    assert.equal(counters.stream, 2);
   });
 });

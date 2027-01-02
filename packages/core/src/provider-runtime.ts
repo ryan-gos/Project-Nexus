@@ -570,6 +570,72 @@ export interface ProviderRuntimeOptions {
    * defaults never break runtime construction.
    */
   defaultProvider?: string;
+  /**
+   * Optional P01-3 reliability policy (disabled by default). When enabled,
+   * retryable failures may be retried with jitter, a per-provider circuit
+   * breaker may open, and `autoRoute` requests may fail over. See the P01-3
+   * decision package; provider@1.1.0 and existing dispatch behavior are unchanged.
+   */
+  reliability?: {
+    enabled?: boolean;
+    maxRetries?: number;
+    backoffBaseMs?: number;
+    backoffCapMs?: number;
+    failover?: boolean;
+    breaker?: { failureThreshold?: number; windowMs?: number; openMs?: number };
+  };
+}
+
+/** Normalized P01-3 reliability policy (internal; not exported). */
+interface ResolvedReliabilityPolicy {
+  readonly enabled: boolean;
+  readonly maxRetries: number;
+  readonly backoffBaseMs: number;
+  readonly backoffCapMs: number;
+  readonly failover: boolean;
+  readonly breaker: { readonly failureThreshold: number; readonly windowMs: number; readonly openMs: number };
+}
+
+/** Per-provider circuit breaker state (in-memory only; P01-3 D3). */
+interface BreakerState {
+  state: "closed" | "open" | "half-open";
+  failures: number;
+  windowStart: number;
+  openedAt: number;
+  probeInFlight: boolean;
+}
+
+type ReliabilityPolicyInput = NonNullable<ProviderRuntimeOptions["reliability"]>;
+
+const DEFAULT_BREAKER = { failureThreshold: 5, windowMs: 60_000, openMs: 30_000 } as const;
+
+const DEFAULT_RELIABILITY: ResolvedReliabilityPolicy = {
+  enabled: false,
+  maxRetries: 2,
+  backoffBaseMs: 200,
+  backoffCapMs: 5_000,
+  failover: true,
+  breaker: { ...DEFAULT_BREAKER },
+};
+
+function normalizeReliabilityPolicy(input: ReliabilityPolicyInput | undefined): ResolvedReliabilityPolicy {
+  if (input === undefined) return DEFAULT_RELIABILITY;
+  const breaker = input.breaker ?? {};
+  return {
+    enabled: input.enabled ?? DEFAULT_RELIABILITY.enabled,
+    maxRetries: Math.max(0, Math.floor(input.maxRetries ?? DEFAULT_RELIABILITY.maxRetries)),
+    backoffBaseMs: Math.max(0, input.backoffBaseMs ?? DEFAULT_RELIABILITY.backoffBaseMs),
+    backoffCapMs: Math.max(
+      Math.max(0, input.backoffBaseMs ?? DEFAULT_RELIABILITY.backoffBaseMs),
+      input.backoffCapMs ?? DEFAULT_RELIABILITY.backoffCapMs,
+    ),
+    failover: input.failover ?? DEFAULT_RELIABILITY.failover,
+    breaker: {
+      failureThreshold: Math.max(1, Math.floor(breaker.failureThreshold ?? DEFAULT_BREAKER.failureThreshold)),
+      windowMs: Math.max(1, breaker.windowMs ?? DEFAULT_BREAKER.windowMs),
+      openMs: Math.max(0, breaker.openMs ?? DEFAULT_BREAKER.openMs),
+    },
+  };
 }
 
 /** Structural guard: a usable registry must expose has(), list() and create() functions. */
@@ -603,6 +669,15 @@ const CHAT_COMPLETION_CAPABILITY = "chat.completion";
 
 function copyModel(model: ModelMetadata): ModelMetadata {
   return { ...model };
+}
+
+/** True when the resolved target can reuse the caller's request object unchanged. */
+function isSameModel(request: ProviderRequest, target: ResolvedProviderRoute): boolean {
+  return (
+    request.model.providerId === target.providerId
+    && request.model.modelId === target.modelId
+    && request.model.variant === target.variant
+  );
 }
 
 /**
@@ -733,6 +808,8 @@ export class ProviderRuntime {
   private disposeAllPromise: Promise<void> | undefined;
   private defaultProviderId: string | undefined;
   private readonly disabledProviders = new Set<string>();
+  private readonly reliability: ResolvedReliabilityPolicy;
+  private readonly breakers = new Map<string, BreakerState>();
   private lastRefreshErrors: ProviderRefreshError[] = [];
 
   constructor(options: ProviderRuntimeOptions) {
@@ -747,6 +824,7 @@ export class ProviderRuntime {
     this.diagnostics = options.diagnostics;
     this.metrics = options.metrics;
     this.events = options.events;
+    this.reliability = normalizeReliabilityPolicy(options.reliability);
     const configuredDefault = options.defaultProvider;
     if (configuredDefault !== undefined) {
       if (isNonEmptyString(configuredDefault) && this.registry.has(configuredDefault)) {
@@ -1486,13 +1564,134 @@ export class ProviderRuntime {
     }
   }
 
+  /** Circuit-breaker gate for one attempt; half-open admits a single probe. */
+  private breakerGate(
+    providerId: string,
+    method: "invoke" | "stream",
+  ): { allowed: boolean; probe: boolean; error?: ProviderError } {
+    const now = Date.now();
+    const state = this.breakerState(providerId, now);
+    if (state.state === "closed") return { allowed: true, probe: false };
+    if (state.state === "open") {
+      return { allowed: false, probe: false, error: this.breakerError(providerId, method, "open") };
+    }
+    if (state.probeInFlight) {
+      return { allowed: false, probe: false, error: this.breakerError(providerId, method, "half-open") };
+    }
+    state.probeInFlight = true;
+    return { allowed: true, probe: true };
+  }
+
+  private breakerState(providerId: string, now: number): BreakerState {
+    let state = this.breakers.get(providerId);
+    if (state === undefined) {
+      state = { state: "closed", failures: 0, windowStart: now, openedAt: 0, probeInFlight: false };
+      this.breakers.set(providerId, state);
+    }
+    if (state.state === "open" && now - state.openedAt >= this.reliability.breaker.openMs) {
+      state.state = "half-open";
+      state.probeInFlight = false;
+    }
+    if (state.state === "closed" && now - state.windowStart > this.reliability.breaker.windowMs) {
+      state.failures = 0;
+      state.windowStart = now;
+    }
+    return state;
+  }
+
+  private breakerError(providerId: string, method: "invoke" | "stream", state: "open" | "half-open"): ProviderError {
+    return new ProviderError('Provider "' + providerId + '" circuit is ' + state, {
+      retryable: false,
+      details: { category: "unavailable", providerId, method, breaker: state },
+    });
+  }
+
+  private recordBreakerSuccess(providerId: string): void {
+    const state = this.breakerState(providerId, Date.now());
+    if (state.state === "half-open") {
+      state.state = "closed";
+      state.failures = 0;
+      state.windowStart = Date.now();
+      state.probeInFlight = false;
+      return;
+    }
+    if (state.state === "closed") {
+      state.failures = 0;
+      state.windowStart = Date.now();
+    }
+  }
+
+  private recordBreakerFailure(providerId: string): void {
+    const now = Date.now();
+    const state = this.breakerState(providerId, now);
+    const policy = this.reliability.breaker;
+    if (state.state === "half-open") {
+      state.state = "open";
+      state.openedAt = now;
+      state.probeInFlight = false;
+      return;
+    }
+    if (state.state !== "closed") return;
+    if (now - state.windowStart > policy.windowMs) {
+      state.failures = 0;
+      state.windowStart = now;
+    }
+    state.failures += 1;
+    if (state.failures >= policy.failureThreshold) {
+      state.state = "open";
+      state.openedAt = now;
+    }
+  }
+
+  private clearBreakerProbe(providerId: string): void {
+    const state = this.breakers.get(providerId);
+    if (state !== undefined) state.probeInFlight = false;
+  }
+
+  private backoffDelayMs(attempt: number): number {
+    const policy = this.reliability;
+    const exponential = policy.backoffBaseMs * 2 ** Math.min(attempt, 10);
+    const ceiling = Math.min(policy.backoffCapMs, exponential);
+    if (ceiling <= 0) return 0;
+    return Math.floor(Math.random() * ceiling);
+  }
+
+  private delay(ms: number): Promise<void> {
+    if (ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
   // ----- Invocation -----
 
-  /** Validates and invokes a provider adapter through the runtime dispatch rules. */
+  /** Invokes a provider adapter through the runtime dispatch rules. */
   async invoke(request: ProviderRequest, options: ProviderInvokeOptions = {}): Promise<ProviderResponse> {
     validateProviderRequest(request);
-    const providerId = request.model.providerId;
-    const modelId = request.model.modelId;
+    if (!this.reliability.enabled) {
+      return this.executeInvoke(request.model.providerId, request.model.modelId, request, options);
+    }
+    return this.invokeWithReliability(request, options);
+  }
+
+  /** Streams provider events through the runtime dispatch rules. */
+  async *stream(
+    request: ProviderRequest,
+    options: ProviderInvokeOptions = {},
+  ): AsyncGenerator<ProviderStreamEvent, void, void> {
+    validateProviderRequest(request);
+    if (!this.reliability.enabled) {
+      yield* this.executeStream(request.model.providerId, request.model.modelId, request, options);
+      return;
+    }
+    yield* this.streamWithReliability(request, options);
+  }
+
+  /** One invoke attempt for an explicit target (Wave 02-E dispatch rules). */
+  private async executeInvoke(
+    providerId: string,
+    modelId: string,
+    request: ProviderRequest,
+    options: ProviderInvokeOptions,
+  ): Promise<ProviderResponse> {
     const adapter = this.requireAdapter(providerId, "invoke");
     this.requireCapability(adapter, providerId, "invoke");
     this.assertModelListed(providerId, modelId);
@@ -1533,14 +1732,13 @@ export class ProviderRuntime {
     }
   }
 
-  /** Streams provider events through the runtime dispatch rules. */
-  async *stream(
+  /** One stream attempt for an explicit target (Wave 02-E dispatch rules). */
+  private async *executeStream(
+    providerId: string,
+    modelId: string,
     request: ProviderRequest,
-    options: ProviderInvokeOptions = {},
+    options: ProviderInvokeOptions,
   ): AsyncGenerator<ProviderStreamEvent, void, void> {
-    validateProviderRequest(request);
-    const providerId = request.model.providerId;
-    const modelId = request.model.modelId;
     const adapter = this.requireAdapter(providerId, "stream");
     this.requireCapability(adapter, providerId, "stream");
     this.assertModelListed(providerId, modelId);
@@ -1580,6 +1778,165 @@ export class ProviderRuntime {
     } finally {
       releaseRequest();
     }
+  }
+
+  /** D0-D6: bounded retry, per-provider breaker, and optional autoRoute failover. */
+  private async invokeWithReliability(
+    request: ProviderRequest,
+    options: ProviderInvokeOptions,
+  ): Promise<ProviderResponse> {
+    const policy = this.reliability;
+    const targets = this.resolveDispatchTargets(request, options);
+    let lastError: ProviderError | undefined;
+    for (const target of targets) {
+      const targetRequest: ProviderRequest = isSameModel(request, target)
+        ? request
+        : {
+            ...request,
+            model: {
+              providerId: target.providerId,
+              modelId: request.model.modelId,
+              ...(request.model.variant === undefined ? {} : { variant: request.model.variant }),
+            },
+          };
+      let candidateError: ProviderError | undefined;
+      for (let attempt = 0; attempt <= policy.maxRetries; attempt += 1) {
+        const gate = this.breakerGate(target.providerId, "invoke");
+        if (!gate.allowed) {
+          candidateError = gate.error;
+          break;
+        }
+        try {
+          const response = await this.executeInvoke(target.providerId, target.modelId, targetRequest, options);
+          this.recordBreakerSuccess(target.providerId);
+          return response;
+        } catch (error) {
+          const failure =
+            error instanceof ProviderError
+              ? error
+              : toProviderFailure(error, { method: "invoke", providerId: target.providerId, modelId: target.modelId });
+          if (gate.probe) this.clearBreakerProbe(target.providerId);
+          if (!failure.retryable) {
+            candidateError = failure;
+            break;
+          }
+          this.recordBreakerFailure(target.providerId);
+          candidateError = failure;
+          if (attempt === policy.maxRetries) break;
+          await this.delay(this.backoffDelayMs(attempt));
+        }
+      }
+      lastError = candidateError;
+      if (candidateError === undefined) break;
+      if (candidateError.details?.breaker !== undefined) continue;
+      if (!candidateError.retryable) break;
+      if (!policy.failover || targets.length === 1) break;
+    }
+    throw lastError ?? new ProviderError("No provider target succeeded", {
+      retryable: false,
+      details: { category: "unavailable" },
+    });
+  }
+
+  /** D0-D6 streaming variant: no retry after the first token, optional failover. */
+  private async *streamWithReliability(
+    request: ProviderRequest,
+    options: ProviderInvokeOptions,
+  ): AsyncGenerator<ProviderStreamEvent, void, void> {
+    const policy = this.reliability;
+    const targets = this.resolveDispatchTargets(request, options);
+    let lastError: ProviderError | undefined;
+    for (const target of targets) {
+      const targetRequest: ProviderRequest = isSameModel(request, target)
+        ? request
+        : {
+            ...request,
+            model: {
+              providerId: target.providerId,
+              modelId: request.model.modelId,
+              ...(request.model.variant === undefined ? {} : { variant: request.model.variant }),
+            },
+          };
+      let candidateError: ProviderError | undefined;
+      for (let attempt = 0; attempt <= policy.maxRetries; attempt += 1) {
+        const gate = this.breakerGate(target.providerId, "stream");
+        if (!gate.allowed) {
+          candidateError = gate.error;
+          break;
+        }
+        let started = false;
+        let settled = false;
+        try {
+          for await (const event of this.executeStream(target.providerId, target.modelId, targetRequest, options)) {
+            started = true;
+            yield event;
+          }
+          settled = true;
+          this.recordBreakerSuccess(target.providerId);
+          return;
+        } catch (error) {
+          settled = true;
+          const failure =
+            error instanceof ProviderError
+              ? error
+              : toProviderFailure(error, { method: "stream", providerId: target.providerId, modelId: target.modelId });
+          if (gate.probe) this.clearBreakerProbe(target.providerId);
+          if (started) {
+            this.recordBreakerFailure(target.providerId);
+            throw failure;
+          }
+          if (!failure.retryable) {
+            candidateError = failure;
+            break;
+          }
+          this.recordBreakerFailure(target.providerId);
+          candidateError = failure;
+          if (attempt === policy.maxRetries) break;
+          await this.delay(this.backoffDelayMs(attempt));
+        } finally {
+          if (gate.probe && !settled) this.clearBreakerProbe(target.providerId);
+        }
+      }
+      lastError = candidateError;
+      if (candidateError === undefined) break;
+      if (candidateError.details?.breaker !== undefined) continue;
+      if (!candidateError.retryable) break;
+      if (!policy.failover || targets.length === 1) break;
+    }
+    throw lastError ?? new ProviderError("No provider target streamed", {
+      retryable: false,
+      details: { category: "unavailable" },
+    });
+  }
+
+  /** Resolves dispatch targets; autoRoute widens to same-model candidates in discovery order. */
+  private resolveDispatchTargets(
+    request: ProviderRequest,
+    options: ProviderInvokeOptions,
+  ): ResolvedProviderRoute[] {
+    if (options.autoRoute !== true) {
+      const target: ResolvedProviderRoute = {
+        providerId: request.model.providerId,
+        modelId: request.model.modelId,
+      };
+      if (request.model.variant !== undefined) target.variant = request.model.variant;
+      return [target];
+    }
+    const targets: ResolvedProviderRoute[] = [];
+    for (const route of this.routes()) {
+      if (this.disabledProviders.has(route.providerId)) continue;
+      if (!route.models.some((model) => model.modelId === request.model.modelId)) continue;
+      const target: ResolvedProviderRoute = { providerId: route.providerId, modelId: request.model.modelId };
+      if (request.model.variant !== undefined) target.variant = request.model.variant;
+      targets.push(target);
+    }
+    if (targets.length === 0) {
+      throw routeError("No provider lists model " + request.model.modelId + " for automatic routing", {
+        providerId: request.model.providerId,
+        modelId: request.model.modelId,
+      });
+    }
+    return targets;
   }
 
   /** Reads correlationId/runId from ProviderInvokeOptions.metadata when present. */
