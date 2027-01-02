@@ -888,6 +888,33 @@ describe("P04 Bridge v0.1 permission guard integration", () => {
     assert.equal(counter.submit, 0);
   });
 
+  it("rejects deny-all followed by ask through the real tools/call path", async () => {
+    const counter = { submit: 0 };
+    const server = serverFor({ id: "s", location: { directory: process.cwd() }, permissions: [{ action: "*", resource: "*", effect: "deny" }, { action: "read", resource: "*", effect: "ask" }] }, counter);
+    const result = await server.handle("tools/call", { name: "opencode_submit_task", arguments: { sessionId: "s", text: "hi" } });
+    assert.equal(result.isError, true);
+    assert.match(errorText(result), /not restricted/i);
+    assert.equal(counter.submit, 0);
+  });
+
+  it("rejects null permissions through the real tools/call path", async () => {
+    const counter = { submit: 0 };
+    const server = serverFor({ id: "s", location: { directory: process.cwd() }, permissions: null }, counter);
+    const result = await server.handle("tools/call", { name: "opencode_submit_task", arguments: { sessionId: "s", text: "hi" } });
+    assert.equal(result.isError, true);
+    assert.match(errorText(result), /not restricted/i);
+    assert.equal(counter.submit, 0);
+  });
+
+  it("rejects malformed permissions through the real tools/call path", async () => {
+    const counter = { submit: 0 };
+    const server = serverFor({ id: "s", location: { directory: process.cwd() }, permissions: [{ action: "*", resource: "*", effect: "deny", extra: true }] }, counter);
+    const result = await server.handle("tools/call", { name: "opencode_submit_task", arguments: { sessionId: "s", text: "hi" } });
+    assert.equal(result.isError, true);
+    assert.match(errorText(result), /not restricted/i);
+    assert.equal(counter.submit, 0);
+  });
+
   it("rejects a session outside the project root before TaskTracker is called", async () => {
     const counter = { submit: 0 };
     const server = serverFor({ id: "s", location: { directory: "/tmp/outside" }, permissions: [{ action: "*", resource: "*", effect: "deny" }] }, counter);
@@ -971,6 +998,20 @@ describe("P04 Bridge v0.1 TaskTracker prompt boundary", () => {
 
   it("rejects and does not prompt when permissions are missing", async () => {
     const client = new PromptBoundaryClient("/project", undefined);
+    const tracker = new TaskTracker({ client: client as never, projectRoot: "/project", logger: silentLogger() });
+    await assert.rejects(tracker.submit({ sessionId: "s", text: "denied" }), /not restricted/i);
+    assert.equal(client.promptCalls, 0);
+  });
+
+  it("rejects and does not prompt when second-read permissions are null", async () => {
+    const client = new PromptBoundaryClient("/project", null);
+    const tracker = new TaskTracker({ client: client as never, projectRoot: "/project", logger: silentLogger() });
+    await assert.rejects(tracker.submit({ sessionId: "s", text: "denied" }), /not restricted/i);
+    assert.equal(client.promptCalls, 0);
+  });
+
+  it("rejects and does not prompt when second-read permissions are malformed", async () => {
+    const client = new PromptBoundaryClient("/project", [{ action: "*", resource: "*", effect: "deny", extra: true }]);
     const tracker = new TaskTracker({ client: client as never, projectRoot: "/project", logger: silentLogger() });
     await assert.rejects(tracker.submit({ sessionId: "s", text: "denied" }), /not restricted/i);
     assert.equal(client.promptCalls, 0);
