@@ -120,20 +120,43 @@ export function correlateTaskResult(messages: readonly OpencodeMessage[], userMe
   outcome?: "succeeded" | "failed" | "interrupted";
   finalText?: string;
 } {
-  const ordered = [...messages].sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0));
+  const deduped: OpencodeMessage[] = [];
+  const seen = new Map<string, OpencodeMessage>();
+  for (const message of messages) {
+    const existing = seen.get(message.id);
+    if (existing !== undefined) {
+      if (existing.type !== message.type || existing.time?.created !== message.time?.created || existing.text !== message.text) {
+        return { status: "unknown" };
+      }
+      continue;
+    }
+    seen.set(message.id, message);
+    deduped.push(message);
+  }
+
+  const ordered = [...deduped].sort((a, b) => (a.time?.created ?? 0) - (b.time?.created ?? 0));
   const index = ordered.findIndex((message) => message.type === "user" && message.id === userMessageId);
   if (index < 0) return { status: "unknown" };
 
-  const userCreated = ordered[index]?.time?.created ?? 0;
+  const userCreated = ordered[index]?.time?.created;
+  if (typeof userCreated !== "number" || !Number.isFinite(userCreated)) return { status: "unknown" };
+
   const nextUser = ordered.slice(index + 1).find((message) => message.type === "user");
-  const nextUserCreated = nextUser?.time?.created ?? Number.POSITIVE_INFINITY;
+  const nextUserCreated = nextUser?.time?.created;
+  if (nextUser !== undefined && (typeof nextUserCreated !== "number" || !Number.isFinite(nextUserCreated))) {
+    return { status: "unknown" };
+  }
+  const boundary = nextUserCreated === undefined ? Number.POSITIVE_INFINITY : nextUserCreated;
   const turnMessages = ordered
     .slice(index + 1)
-    .filter((message) => (message.time?.created ?? 0) < nextUserCreated);
+    .filter((message) => (message.time?.created ?? 0) < boundary);
   const turnAssistants = turnMessages.filter(
     (message) => message.type === "assistant" && (message.time?.created ?? 0) >= userCreated,
   );
   if (turnAssistants.length === 0) return { status: "unknown" };
+  if (turnMessages.some((message) => typeof message.time?.created !== "number" || !Number.isFinite(message.time.created))) {
+    return { status: "unknown" };
+  }
 
   const idleTerminals = turnMessages.filter(
     (message) => message.type === "idle" && idleOutcome(message) !== undefined,

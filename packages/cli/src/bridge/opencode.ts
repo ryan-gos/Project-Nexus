@@ -229,18 +229,19 @@ export function extractAssistantText(messages: readonly OpencodeMessage[]): stri
   return parts.join("\n").trim();
 }
 
-export function canonicalizePath(value: string): string {
+export function canonicalizePath(value: string): string | undefined {
   const resolved = resolve(value);
   try {
     return realpathSync(resolved);
   } catch {
-    return resolved;
+    return undefined;
   }
 }
 
 export function isAllowedDirectory(session: OpencodeSession, projectRoot: string): boolean {
   const sessionPath = canonicalizePath(session.location.directory);
   const root = canonicalizePath(projectRoot);
+  if (sessionPath === undefined || root === undefined) return false;
   if (process.platform === "win32") return sessionPath.toLowerCase() === root.toLowerCase();
   return sessionPath === root;
 }

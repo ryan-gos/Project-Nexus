@@ -133,6 +133,86 @@ function optionalString(args: Record<string, unknown>, key: string): string | un
   return value === undefined ? undefined : typeof value === "string" ? value : undefined;
 }
 
+function matchesType(value: unknown, type: string): boolean {
+  switch (type) {
+    case "object":
+      return value !== null && typeof value === "object" && !Array.isArray(value);
+    case "array":
+      return Array.isArray(value);
+    case "string":
+      return typeof value === "string";
+    case "integer":
+      return typeof value === "number" && Number.isInteger(value);
+    case "number":
+      return typeof value === "number" && Number.isFinite(value);
+    case "boolean":
+      return typeof value === "boolean";
+    case "null":
+      return value === null;
+    default:
+      return true;
+  }
+}
+
+export function validateSchema(value: unknown, schema: Record<string, unknown>, path: string): void {
+  if (schema === null || typeof schema !== "object") return;
+  const type = schema["type"];
+  const types = Array.isArray(type) ? type : [type];
+  const declaredTypes = types.filter((candidate): candidate is string => typeof candidate === "string");
+  if (declaredTypes.length > 0 && !declaredTypes.some((candidate) => matchesType(value, candidate))) {
+    throw new ValidationError(path + " has an invalid type");
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    const textValue: unknown = value;
+    if (typeof textValue === "string") {
+      const minLength = typeof schema["minLength"] === "number" ? schema["minLength"] : 0;
+      const maxLength = typeof schema["maxLength"] === "number" ? schema["maxLength"] : Number.MAX_SAFE_INTEGER;
+      if (textValue.length < minLength || textValue.length > maxLength) {
+        throw new ValidationError(path + " has an invalid length");
+      }
+    }
+    const numberValue: unknown = value;
+    if (typeof numberValue === "number") {
+      const minimum = schema["minimum"];
+      const maximum = schema["maximum"];
+      if (typeof minimum === "number" && numberValue < minimum) throw new ValidationError(path + " is below the minimum");
+      if (typeof maximum === "number" && numberValue > maximum) throw new ValidationError(path + " is above the maximum");
+    }
+    return;
+  }
+
+  const required = Array.isArray(schema["required"]) ? schema["required"] : [];
+  for (const key of required) {
+    if (typeof key !== "string") continue;
+    if ((value as Record<string, unknown>)[key] === undefined) {
+      throw new ValidationError(path + "." + key + " is required");
+    }
+  }
+
+  const properties = schema["properties"];
+  if (properties !== null && typeof properties === "object" && !Array.isArray(properties)) {
+    const record = value as Record<string, unknown>;
+    if (schema["additionalProperties"] === false) {
+      for (const key of Object.keys(record)) {
+        if (!Object.prototype.hasOwnProperty.call(properties, key)) {
+          throw new ValidationError(path + "." + key + " is not allowed");
+        }
+      }
+    }
+    for (const [key, propertySchema] of Object.entries(properties)) {
+      if (record[key] === undefined) continue;
+      validateSchema(record[key], propertySchema as Record<string, unknown>, path + "." + key);
+    }
+  }
+}
+
+export function validateToolArguments(args: unknown, schema: Record<string, unknown>): void {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) {
+    throw new ValidationError("Tool arguments must be an object");
+  }
+  validateSchema(args, schema, "arguments");
+}
+
 function safeMessage(message: OpencodeMessage): Record<string, unknown> {
   const text =
     typeof message.text === "string"
@@ -310,7 +390,10 @@ export class McpServer {
       if (typeof name !== "string") throw new ValidationError("tools/call requires a tool name");
       const toolArgs = (args["arguments"] ?? {}) as Record<string, unknown>;
       if (typeof toolArgs !== "object" || toolArgs === null) throw new ValidationError("tools/call arguments must be an object");
-      if (!TOOLS.has(name)) throw new ValidationError("Unknown tool: " + name);
+      const tool = TOOLS.get(name);
+      if (tool === undefined) throw new ValidationError("Unknown tool: " + name);
+      if (!this.config.toolAllowlist.includes(name as never)) throw new ValidationError("Tool is not enabled: " + name);
+      validateToolArguments(toolArgs, tool.inputSchema);
       try {
         const result = await this.callTool(name, toolArgs);
         return { result: { content: [{ type: "text", text: JSON.stringify(result, null, 2) }], isError: false }, isError: false };

@@ -15,7 +15,7 @@ import {
   safeSession,
 } from "../dist/bridge/opencode.js";
 import { TaskTracker, correlateTaskResult } from "../dist/bridge/tasks.js";
-import { McpServer } from "../dist/bridge/mcp.js";
+import { McpServer, validateSchema, validateToolArguments } from "../dist/bridge/mcp.js";
 import { startBridge } from "../dist/bridge/server.js";
 import { isDenyAllOnlyPermissions } from "../dist/bridge/mcp.js";
 
@@ -243,7 +243,7 @@ describe("P04 Bridge v0.1 MCP Streamable HTTP wire responses", () => {
     const config = parseBridgeConfig({
       ...baseEnv(),
       BRIDGE_PORT: String(port),
-      BRIDGE_TOOL_ALLOWLIST: "bridge_health",
+      BRIDGE_TOOL_ALLOWLIST: "bridge_health,opencode_submit_task",
     });
     const originalFetch = globalThis.fetch;
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
@@ -296,7 +296,7 @@ describe("P04 Bridge v0.1 MCP Streamable HTTP wire responses", () => {
       assert.equal(toolSuccess.status, 200);
       assert.equal((toolSuccess.json?.["result"] as Record<string, unknown>)?.["isError"], false);
 
-      const deniedTool = await wire(port, JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "opencode_submit_task", arguments: {} } }));
+      const deniedTool = await wire(port, JSON.stringify({ jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "opencode_submit_task", arguments: { sessionId: "ses_test", text: "hi" } } }));
       assert.equal(deniedTool.status, 200);
       assert.equal((deniedTool.json?.["result"] as Record<string, unknown>)?.["isError"], true);
 
@@ -1037,5 +1037,67 @@ describe("P04 Bridge v0.1 TaskTracker prompt boundary", () => {
     const task = await tracker.submit({ sessionId: "s", text: "allowed" });
     assert.equal(task.taskId, "msg_prompt_boundary");
     assert.equal(client.promptCalls, 1);
+  });
+});
+
+describe("P04 Bridge v0.1 review remediation", () => {
+  it("returns unknown for an invalid target user timestamp", () => {
+    assert.deepEqual(
+      correlateTaskResult([msg("msg_bad_user", "user", Number.NaN)] as never, "msg_bad_user"),
+      { status: "unknown" },
+    );
+  });
+
+  it("returns unknown when a turn-window message has an invalid timestamp", () => {
+    assert.deepEqual(
+      correlateTaskResult(
+        [
+          msg("msg_user", "user", 1000),
+          msg("msg_assistant", "assistant", Number.NaN, { finish: "stop", content: [{ type: "text", text: "result" }] }),
+          msg("msg_idle", "idle", 1020, { outcome: "succeeded" }),
+        ] as never,
+        "msg_user",
+      ),
+      { status: "unknown" },
+    );
+  });
+
+  it("returns unknown for a conflicting duplicate message id", () => {
+    assert.deepEqual(
+      correlateTaskResult(
+        [
+          msg("msg_same", "user", 1000),
+          msg("msg_same", "assistant", 1010, { finish: "stop", content: [{ type: "text", text: "result" }] }),
+        ] as never,
+        "msg_same",
+      ),
+      { status: "unknown" },
+    );
+  });
+
+  it("accepts a valid multi-type schema and rejects invalid types", () => {
+    const schema = { type: ["string", "null"], minLength: 2 };
+    assert.doesNotThrow(() => validateSchema("ab", schema, "arguments"));
+    assert.doesNotThrow(() => validateSchema(null, schema, "arguments"));
+    assert.throws(() => validateSchema(123, schema, "arguments"), /invalid type/);
+    assert.throws(() => validateSchema("a", schema, "arguments"), /invalid length/);
+  });
+
+  it("validates nested schemas and additionalProperties", () => {
+    const schema = {
+      type: "object",
+      properties: {
+        nested: { type: ["integer", "null"], minimum: 1 },
+      },
+      additionalProperties: false,
+    };
+    assert.doesNotThrow(() => validateToolArguments({ nested: 2 }, schema));
+    assert.doesNotThrow(() => validateToolArguments({ nested: null }, schema));
+    assert.throws(() => validateToolArguments({ nested: 0 }, schema), /below the minimum/);
+    assert.throws(() => validateToolArguments({ extra: 1 }, schema), /not allowed/);
+  });
+
+  it("fails closed for canonical paths that cannot be resolved", () => {
+    assert.equal(canonicalizePath("/definitely/missing/p04-path"), undefined);
   });
 });
