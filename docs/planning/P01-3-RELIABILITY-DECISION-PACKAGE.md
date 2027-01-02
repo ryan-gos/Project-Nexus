@@ -1,6 +1,6 @@
 # P01-3 Reliability — Decision Package
 
-Status: draft for explicit approval. No code, schema, ADR, or provider registration changed.
+Status: D0-D6 approved; P01-3 implemented and merged to `main` via PR #39. No provider schema bump or new provider registration was introduced.
 
 Baseline: `feat/p01-2-routing-governance` at `ff2e7ac` (P01-2 committed).
 
@@ -36,7 +36,7 @@ Bounded classified retry with jitter, circuit breaker (CLOSED/OPEN/HALF_OPEN), h
 
 ## 5a. Status note (post-implementation)
 
-D0-D6 approved by user on 2027-01-02 and implemented on branch feat/p01-3-reliability (uncommitted at time of writing): opt-in reliability policy, maxRetries with full-jitter backoff, per-provider circuit breaker (CLOSED/OPEN/HALF_OPEN), stream no-retry after the first token, and autoRoute same-model failover. CheckHealth remains observation-only.
+D0-D6 were approved on 2027-01-02. The implementation was merged to `main` through PR #39 on 2027-01-03 (GitHub merged_at: 2027-01-02T16:08:50Z). The final PR head was `20bce9305953adbc1d0be9c46f227527d9378a41`; the P01-3 implementation originated at `6069940d3cd36b9952b52599b7c09e839f730ecb` and includes the follow-up stream breaker accounting fix. Merge commit: `a55fdd0e182bf5e3fa60e2c2e3fc4adf1dd75dd3`. CI Run #183 (`53320336734`) completed successfully on the final PR head, with Ubuntu and Windows jobs both `success`. Review thread `PRRT_kwDOWicjD87LXGOb` is resolved and not outdated. The merged behavior remains opt-in, with full-jitter bounded retries, per-provider in-memory circuit breaker, no retry/failover after the first stream event, and same-model autoRoute failover. `checkHealth` remains observation-only.
 
 ## 5. Stop condition
 
