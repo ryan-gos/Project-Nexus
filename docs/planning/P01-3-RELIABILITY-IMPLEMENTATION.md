@@ -44,3 +44,19 @@ npm run verify exit 0: format:check passed (324 files); lint passed (63 source f
 - autoRoute candidates require created adapters with refreshed catalogs; no global attempt budget across targets.
 - checkHealth remains observation-only; no health-based quarantine in v1.
 - no budget integration (P01-4).
+
+
+## Merge record
+
+- Status: **MERGED** to `main` through [PR #39](https://github.com/ryan-gos/Project-Nexus/pull/39).
+- Merge date: 2027-01-03 (GitHub `merged_at`: `2027-01-02T16:08:50Z`).
+- Source branch: `feat/p01-3-reliability`.
+- Final PR head SHA: `20bce9305953adbc1d0be9c46f227527d9378a41`.
+- P01-3 implementation commit before the final accounting correction: `6069940d3cd36b9952b52599b7c09e839f730ecb`.
+- Follow-up fix commit: `20bce9305953adbc1d0be9c46f227527d9378a41` (`fix(core): keep non-retryable stream failures out of breaker accounting`).
+- Merge commit / post-merge `main` HEAD at verification: `a55fdd0e182bf5e3fa60e2c2e3fc4adf1dd75dd3`.
+- Merge source: GitHub merge commit `a55fdd0e182bf5e3fa60e2c2e3fc4adf1dd75dd3`, parents `4cf8dda1af955a6c0405e0454f396f1d3c06ea5f` (pre-merge `main`) and `20bce9305953adbc1d0be9c46f227527d9378a41` (PR head).
+- CI: Run #183 / `53320336734`, `completed / success`; `verify (ubuntu-latest)` and `verify (windows-latest)` both `success`, validated against the final PR head SHA above.
+- Review: thread `PRRT_kwDOWicjD87LXGOb` is `is_resolved=true`, `is_outdated=false`. The submitted GitHub review remains `COMMENTED` rather than `APPROVED` because the connected review identity was the PR author; this identity limitation is recorded, not misrepresented as an approval.
+- Scope guard: this merge includes P01-2 and P01-3 as the PR's dependency chain. P01-2 semantics were not changed by the P01-3 follow-up fix. No P01-4 implementation was included or started by this merge.
+- Follow-up planning TODO: prepare and review the P01-4 Budget Integration decision package before any P01-4 implementation. This is a planning item only, not authorization to begin P01-4 code.
