@@ -79,6 +79,7 @@ Or run scripts/start-opencode-bridge.ps1 after setting secrets.
 - Refresh is serialized per task, poller/manual query/cancel share the same path, and a terminal state can never be overwritten by an older running/queued snapshot.
 - opencode_cancel_task uses OpenCode's session-level interrupt. Bridge refuses the call when another active task exists in that session, waits for an observed terminal state, and returns unknown when completion is not observed.
 - Task tracking is in-memory only. After a Bridge restart a previously issued taskId is not found; no result is fabricated. OpenCode terminal messages remain queryable through opencode_get_messages.
+- TOCTOU residual risk: McpServer checks session permissions before TaskTracker.submit, and TaskTracker.submit re-checks permissions immediately before prompt, but OpenCode has no atomic permission-check-and-prompt API. A session permission change between the final check and prompt can still race. This is a residual limitation, not an eliminated risk.
 
 ## MCP HTTP protocol behavior
 

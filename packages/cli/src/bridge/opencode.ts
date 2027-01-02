@@ -253,6 +253,21 @@ export function filterAllowedSessions(
   return { sessions: allowed, skippedOutsideRoot: sessions.length - allowed.length };
 }
 
+export function isDenyAllOnlyPermissions(permissions: unknown): boolean {
+  if (!Array.isArray(permissions)) return false;
+  if (permissions.length !== 1) return false;
+  const rule = permissions[0];
+  if (rule === null || typeof rule !== "object" || Array.isArray(rule)) return false;
+  const record = rule as Record<string, unknown>;
+  const keys = Object.keys(record).sort();
+  const expected = ["action", "effect", "resource"];
+  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])) return false;
+  if (record["action"] !== "*") return false;
+  if (record["resource"] !== "*") return false;
+  if (record["effect"] !== "deny") return false;
+  return true;
+}
+
 export function safeSession(session: OpencodeSession, projectRoot?: string): Record<string, unknown> {
   const result: Record<string, unknown> = {
     id: session.id,

@@ -4,6 +4,7 @@ import {
   NotFoundError,
   type Logger,
 } from "@nexus/contracts";
+import { isDenyAllOnlyPermissions } from "./opencode.js";
 import type { OpencodeClient, OpencodeMessage, OpencodeSession } from "./opencode.js";
 
 export type TaskStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "unknown";
@@ -300,6 +301,9 @@ export class TaskTracker {
     try {
       const session = await this.client.getSession(input.sessionId);
       this.ensureSession(session);
+      if (!isDenyAllOnlyPermissions(session.permissions)) {
+        throw new ConflictError("Session permissions are not restricted; remote task dispatch is disabled");
+      }
       const idempotencyId = input.idempotencyKey === undefined ? undefined : "msg_" + hashId(input.idempotencyKey);
       const message = await this.client.prompt(input.sessionId, trimmed, idempotencyId);
       const now = Date.now();

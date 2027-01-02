@@ -5,7 +5,7 @@ import {
   type Logger,
 } from "@nexus/contracts";
 import { BRIDGE_TOOL_NAMES, type BridgeConfig } from "./config.js";
-import { extractAssistantText, filterAllowedSessions, isAllowedDirectory, safeSession, type OpencodeClient, type OpencodeMessage } from "./opencode.js";
+import { extractAssistantText, filterAllowedSessions, isAllowedDirectory, isDenyAllOnlyPermissions, safeSession, type OpencodeClient, type OpencodeMessage } from "./opencode.js";
 import type { TaskRecord, TaskTracker } from "./tasks.js";
 
 export interface McpServerOptions {
@@ -175,20 +175,7 @@ function safeTask(task: TaskRecord): Record<string, unknown> {
   };
 }
 
-export function isDenyAllOnlyPermissions(permissions: unknown): boolean {
-  if (!Array.isArray(permissions)) return false;
-  if (permissions.length !== 1) return false;
-  const rule = permissions[0];
-  if (rule === null || typeof rule !== "object" || Array.isArray(rule)) return false;
-  const record = rule as Record<string, unknown>;
-  const keys = Object.keys(record).sort();
-  const expected = ["action", "effect", "resource"];
-  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])) return false;
-  if (record["action"] !== "*") return false;
-  if (record["resource"] !== "*") return false;
-  if (record["effect"] !== "deny") return false;
-  return true;
-}
+export { isDenyAllOnlyPermissions } from "./opencode.js";
 
 export class McpServer {
   private readonly client: ToolContext["client"];

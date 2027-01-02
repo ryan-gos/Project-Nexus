@@ -15,6 +15,7 @@ import {
   safeSession,
 } from "../dist/bridge/opencode.js";
 import { TaskTracker, correlateTaskResult } from "../dist/bridge/tasks.js";
+import { McpServer } from "../dist/bridge/mcp.js";
 import { startBridge } from "../dist/bridge/server.js";
 import { isDenyAllOnlyPermissions } from "../dist/bridge/mcp.js";
 
@@ -394,7 +395,7 @@ class FakeOpencodeClient {
   }
 
   async getSession(sessionId: string): Promise<unknown> {
-    return { id: sessionId, location: { directory: this.projectRoot }, permissions: [] };
+    return { id: sessionId, location: { directory: this.projectRoot }, permissions: [{ action: "*", resource: "*", effect: "deny" }] };
   }
 
   async prompt(sessionId: string, text: string, _idempotencyId?: string): Promise<{ id: string }> {
@@ -809,5 +810,191 @@ describe("P04 Bridge v0.1 permission guard", () => {
   it("does not enable task dispatch from permission acceptance alone", () => {
     assert.equal(parseBridgeConfig(baseEnv()).enableTaskDispatch, false);
     assert.equal(isDenyAllOnlyPermissions(denyAll), true);
+  });
+});
+
+describe("P04 Bridge v0.1 permission guard integration", () => {
+  function fakeClient(session: Record<string, unknown>) {
+    return {
+      async info() { return { version: "test" }; },
+      async getSession() { return session; },
+      async createSession() { return session; },
+      async listSessions() { return []; },
+      async prompt() { return { id: "msg_test" }; },
+      async listMessages() { return { data: [], cursor: { previous: null, next: null } }; },
+      async listMessagesPage() { return { data: [], cursor: { previous: null, next: null } }; },
+      async wait() { return false; },
+      async interrupt() {},
+    } as never;
+  }
+
+  function fakeTracker(counter: { submit: number }) {
+    return {
+      async submit() { counter.submit += 1; return { taskId: "task_test", sessionId: "s", status: "queued" }; },
+      async get() { return { taskId: "task_test", status: "queued" }; },
+      async cancel() { return { taskId: "task_test", status: "cancelled" }; },
+      async refreshAll() {},
+    } as never;
+  }
+
+  function serverFor(session: Record<string, unknown>, counter: { submit: number }, dispatchEnabled = true) {
+    const config = parseBridgeConfig({ ...baseEnv(), BRIDGE_ENABLE_TASK_DISPATCH: dispatchEnabled ? "true" : "false" });
+    return new McpServer({
+      client: fakeClient(session),
+      tracker: fakeTracker(counter),
+      config,
+      logger: silentLogger(),
+    });
+  }
+
+  function errorText(result: { result?: unknown }): string {
+    const callResult = result.result as { content?: Array<{ text?: unknown }> } | undefined;
+    const first = callResult?.content?.[0];
+    return typeof first?.text === "string" ? first.text : "";
+  }
+
+  it("allows a deny-all session through the real tools/call path", async () => {
+    const counter = { submit: 0 };
+    const server = serverFor({ id: "s", location: { directory: process.cwd() }, permissions: [{ action: "*", resource: "*", effect: "deny" }] }, counter);
+    const result = await server.handle("tools/call", { name: "opencode_submit_task", arguments: { sessionId: "s", text: "hi" } });
+    assert.equal(result.isError, false);
+    assert.equal(counter.submit, 1);
+  });
+
+  it("rejects a broad-permission session before TaskTracker is called", async () => {
+    const counter = { submit: 0 };
+    const server = serverFor({ id: "s", location: { directory: process.cwd() }, permissions: [{ action: "read", resource: "*", effect: "allow" }] }, counter);
+    const result = await server.handle("tools/call", { name: "opencode_submit_task", arguments: { sessionId: "s", text: "hi" } });
+    assert.equal(result.isError, true);
+    assert.match(errorText(result), /not restricted/i);
+    assert.equal(counter.submit, 0);
+  });
+
+  it("rejects a deny-all session followed by allow before TaskTracker is called", async () => {
+    const counter = { submit: 0 };
+    const server = serverFor({ id: "s", location: { directory: process.cwd() }, permissions: [{ action: "*", resource: "*", effect: "deny" }, { action: "read", resource: "*", effect: "allow" }] }, counter);
+    const result = await server.handle("tools/call", { name: "opencode_submit_task", arguments: { sessionId: "s", text: "hi" } });
+    assert.equal(result.isError, true);
+    assert.match(errorText(result), /not restricted/i);
+    assert.equal(counter.submit, 0);
+  });
+
+  it("rejects a missing permissions field before TaskTracker is called", async () => {
+    const counter = { submit: 0 };
+    const server = serverFor({ id: "s", location: { directory: process.cwd() } }, counter);
+    const result = await server.handle("tools/call", { name: "opencode_submit_task", arguments: { sessionId: "s", text: "hi" } });
+    assert.equal(result.isError, true);
+    assert.match(errorText(result), /not restricted/i);
+    assert.equal(counter.submit, 0);
+  });
+
+  it("rejects a session outside the project root before TaskTracker is called", async () => {
+    const counter = { submit: 0 };
+    const server = serverFor({ id: "s", location: { directory: "/tmp/outside" }, permissions: [{ action: "*", resource: "*", effect: "deny" }] }, counter);
+    const result = await server.handle("tools/call", { name: "opencode_submit_task", arguments: { sessionId: "s", text: "hi" } });
+    assert.equal(result.isError, true);
+    assert.match(errorText(result), /outside the configured project root/i);
+    assert.equal(counter.submit, 0);
+  });
+
+  it("does not enable dispatch from the permission guard", async () => {
+    const counter = { submit: 0 };
+    const server = serverFor({ id: "s", location: { directory: process.cwd() }, permissions: [{ action: "*", resource: "*", effect: "deny" }] }, counter, false);
+    const result = await server.handle("tools/call", { name: "opencode_submit_task", arguments: { sessionId: "s", text: "hi" } });
+    assert.equal(result.isError, true);
+    assert.match(errorText(result), /disabled/i);
+    assert.equal(counter.submit, 0);
+  });
+});
+
+class PromptBoundaryClient {
+  private readonly projectRoot: string;
+  private readonly secondPermissions: unknown;
+  private readonly secondDirectory: string;
+  private readonly fail: boolean;
+  private calls = 0;
+  promptCalls = 0;
+  constructor(projectRoot: string, secondPermissions: unknown, secondDirectory = projectRoot, fail = false) {
+    this.projectRoot = projectRoot;
+    this.secondPermissions = secondPermissions;
+    this.secondDirectory = secondDirectory;
+    this.fail = fail;
+  }
+
+  async getSession(_sessionId: string): Promise<unknown> {
+    this.calls += 1;
+    if (this.fail) throw new Error("session unavailable");
+    return { id: "s", location: { directory: this.secondDirectory }, permissions: this.secondPermissions };
+  }
+
+  async prompt(_sessionId: string, _text: string, _idempotencyId?: string): Promise<{ id: string }> {
+    this.promptCalls += 1;
+    return { id: "msg_prompt_boundary" };
+  }
+
+  async wait(): Promise<boolean> {
+    return false;
+  }
+
+  async interrupt(): Promise<void> {}
+}
+
+describe("P04 Bridge v0.1 TaskTracker prompt boundary", () => {
+  it("allows prompt when the second session read is still deny-all", async () => {
+    const client = new PromptBoundaryClient("/project", [{ action: "*", resource: "*", effect: "deny" }]);
+    const tracker = new TaskTracker({ client: client as never, projectRoot: "/project", logger: silentLogger() });
+    const task = await tracker.submit({ sessionId: "s", text: "allowed prompt" });
+    assert.equal(task.status, "queued");
+    assert.equal(client.promptCalls, 1);
+  });
+
+  it("rejects and does not prompt when the second read is allow", async () => {
+    const client = new PromptBoundaryClient("/project", [{ action: "read", resource: "*", effect: "allow" }]);
+    const tracker = new TaskTracker({ client: client as never, projectRoot: "/project", logger: silentLogger() });
+    await assert.rejects(tracker.submit({ sessionId: "s", text: "denied" }), /not restricted/i);
+    assert.equal(client.promptCalls, 0);
+  });
+
+  it("rejects and does not prompt when the second read is ask", async () => {
+    const client = new PromptBoundaryClient("/project", [{ action: "read", resource: "*", effect: "ask" }]);
+    const tracker = new TaskTracker({ client: client as never, projectRoot: "/project", logger: silentLogger() });
+    await assert.rejects(tracker.submit({ sessionId: "s", text: "denied" }), /not restricted/i);
+    assert.equal(client.promptCalls, 0);
+  });
+
+  it("rejects and does not prompt when the second read is deny-all plus allow", async () => {
+    const client = new PromptBoundaryClient("/project", [{ action: "*", resource: "*", effect: "deny" }, { action: "read", resource: "*", effect: "allow" }]);
+    const tracker = new TaskTracker({ client: client as never, projectRoot: "/project", logger: silentLogger() });
+    await assert.rejects(tracker.submit({ sessionId: "s", text: "denied" }), /not restricted/i);
+    assert.equal(client.promptCalls, 0);
+  });
+
+  it("rejects and does not prompt when permissions are missing", async () => {
+    const client = new PromptBoundaryClient("/project", undefined);
+    const tracker = new TaskTracker({ client: client as never, projectRoot: "/project", logger: silentLogger() });
+    await assert.rejects(tracker.submit({ sessionId: "s", text: "denied" }), /not restricted/i);
+    assert.equal(client.promptCalls, 0);
+  });
+
+  it("rejects and does not prompt when the session query fails", async () => {
+    const client = new PromptBoundaryClient("/project", null, "/project", true);
+    const tracker = new TaskTracker({ client: client as never, projectRoot: "/project", logger: silentLogger() });
+    await assert.rejects(tracker.submit({ sessionId: "s", text: "denied" }), /session unavailable/i);
+    assert.equal(client.promptCalls, 0);
+  });
+
+  it("rejects and does not prompt when the second read is outside the project root", async () => {
+    const client = new PromptBoundaryClient("/project", [{ action: "*", resource: "*", effect: "deny" }], "/tmp/outside");
+    const tracker = new TaskTracker({ client: client as never, projectRoot: "/project", logger: silentLogger() });
+    await assert.rejects(tracker.submit({ sessionId: "s", text: "denied" }), /outside the configured project root/i);
+    assert.equal(client.promptCalls, 0);
+  });
+
+  it("verifies the permission check occurs before prompt", async () => {
+    const client = new PromptBoundaryClient("/project", [{ action: "*", resource: "*", effect: "deny" }]);
+    const tracker = new TaskTracker({ client: client as never, projectRoot: "/project", logger: silentLogger() });
+    const task = await tracker.submit({ sessionId: "s", text: "allowed" });
+    assert.equal(task.taskId, "msg_prompt_boundary");
+    assert.equal(client.promptCalls, 1);
   });
 });
